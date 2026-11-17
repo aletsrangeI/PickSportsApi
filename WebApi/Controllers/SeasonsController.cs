@@ -117,7 +117,7 @@ public class SeasonsController : ControllerBase
 
         // Solo las ligas de ESPN tienen un número fijo de jornadas regulares: para cualquier otro proveedor
         // (por ejemplo, PandaScore) no se recorta el calendario (SPEC-028). Una liga nula conserva el recorte.
-        var recortarJornadas = league == null || string.Equals(league.Provider, "ESPN", StringComparison.OrdinalIgnoreCase);
+        var recortarJornadas = league == null || league.UsesEspn;
 
         var weeks = (await _unitOfWork.Weeks.GetBySeasonIdAsync(id))
             .Where(w => w.Active && (!recortarJornadas || w.WeekNumber <= maxWeeks))

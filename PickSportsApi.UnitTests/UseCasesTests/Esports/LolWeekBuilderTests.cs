@@ -103,6 +103,8 @@ public class LolWeekBuilderTests
             weeks[i].Order.Should().Be(i + 1);
             weeks[i].Label.Should().Be($"Ronda {i + 1} (suizo)");
         }
+
+        weeks.Should().NotContain(w => w.Label == "Otros (suizo)");
     }
 
     [Fact]
@@ -172,6 +174,129 @@ public class LolWeekBuilderTests
         weeks[0].Order.Should().Be(1);
         weeks[0].Label.Should().Be("Semifinal superior");
         weeks[0].MatchIds.Should().Equal(10L);
+    }
+
+    [Fact]
+    public void Build_LlaveConPartidoConDosOponentesSinFecha_NoGeneraJornadaNiAlteraLasDemas()
+    {
+        // Arrange
+        var t1 = new DateTime(2026, 9, 5, 15, 0, 0, DateTimeKind.Utc);
+        var twoOpponents = new[]
+        {
+            new ProviderOpponentDto(1, "T1", "T1", null),
+            new ProviderOpponentDto(2, "GEN", "Gen.G", null)
+        };
+
+        var matches = new[]
+        {
+            CrearPartido(10, "Upper bracket semifinal 1: T1 vs GEN", t1, twoOpponents),
+            CrearPartido(11, "Grand final: T1 vs GEN", scheduledAtUtc: null, twoOpponents)
+        };
+
+        // Act
+        var weeks = _builder.Build(StageKinds.DoubleElim, matches, bracket: null);
+
+        // Assert
+        weeks.Should().ContainSingle();
+        weeks[0].Order.Should().Be(1);
+        weeks[0].Label.Should().Be("Semifinal superior");
+        weeks[0].StartUtc.Should().Be(t1);
+        weeks[0].EndUtc.Should().Be(t1);
+        weeks[0].MatchIds.Should().Equal(10L);
+    }
+
+    [Fact]
+    public void Build_SuizoConDesempateConFecha_CreaJornadaOtrosSuizoAlFinal()
+    {
+        // Arrange
+        var t1 = new DateTime(2026, 10, 10, 14, 0, 0, DateTimeKind.Utc);
+        var t2 = t1.AddHours(2);
+        var t3 = t1.AddDays(1);
+        var twoOpponents = new[]
+        {
+            new ProviderOpponentDto(1, "T1", "T1", null),
+            new ProviderOpponentDto(2, "GEN", "Gen.G", null)
+        };
+        var oneOpponent = new[] { new ProviderOpponentDto(1, "T1", "T1", null) };
+
+        var matches = new[]
+        {
+            CrearPartido(1, "Round 1: T1 vs GEN", t1, twoOpponents),
+            CrearPartido(2, "Round 1: G2 vs FNC", t2, twoOpponents),
+            CrearPartido(3, "Tiebreaker: T1 vs GEN", t3, twoOpponents),
+            CrearPartido(4, "Tiebreaker: G2 vs FNC", scheduledAtUtc: null, twoOpponents),
+            CrearPartido(5, "Tiebreaker: T1 vs TBD", t3.AddHours(1), oneOpponent)
+        };
+
+        // Act
+        var weeks = _builder.Build(StageKinds.Swiss, matches, bracket: null);
+
+        // Assert
+        weeks.Should().HaveCount(2);
+        weeks[0].Order.Should().Be(1);
+        weeks[0].Label.Should().Be("Ronda 1 (suizo)");
+        weeks[0].MatchIds.Should().Equal(1L, 2L);
+
+        weeks[1].Order.Should().Be(2);
+        weeks[1].Label.Should().Be("Otros (suizo)");
+        weeks[1].StartUtc.Should().Be(t3);
+        weeks[1].EndUtc.Should().Be(t3);
+        weeks[1].MatchIds.Should().Equal(3L);
+    }
+
+    [Fact]
+    public void Build_SuizoSoloConDesempateSinRondasPrevias_UsaOrdenUnoEnOtrosSuizo()
+    {
+        // Arrange
+        var t1 = new DateTime(2026, 10, 12, 16, 0, 0, DateTimeKind.Utc);
+        var twoOpponents = new[]
+        {
+            new ProviderOpponentDto(1, "T1", "T1", null),
+            new ProviderOpponentDto(2, "GEN", "Gen.G", null)
+        };
+
+        var matches = new[]
+        {
+            CrearPartido(1, "Tiebreaker: T1 vs GEN", t1, twoOpponents)
+        };
+
+        // Act
+        var weeks = _builder.Build(StageKinds.Swiss, matches, bracket: null);
+
+        // Assert
+        weeks.Should().ContainSingle();
+        weeks[0].Order.Should().Be(1);
+        weeks[0].Label.Should().Be("Otros (suizo)");
+        weeks[0].StartUtc.Should().Be(t1);
+        weeks[0].EndUtc.Should().Be(t1);
+        weeks[0].MatchIds.Should().Equal(1L);
+    }
+
+    [Fact]
+    public void Build_SuizoSinPartidosOtros_NoCreaJornadaOtrosSuizo()
+    {
+        // Arrange
+        var t1 = new DateTime(2026, 10, 10, 14, 0, 0, DateTimeKind.Utc);
+        var twoOpponents = new[]
+        {
+            new ProviderOpponentDto(1, "T1", "T1", null),
+            new ProviderOpponentDto(2, "GEN", "Gen.G", null)
+        };
+
+        var matches = new[]
+        {
+            CrearPartido(1, "Round 1: T1 vs GEN", t1, twoOpponents),
+            CrearPartido(2, "Round 1: G2 vs FNC", t1.AddHours(2), twoOpponents)
+        };
+
+        // Act
+        var weeks = _builder.Build(StageKinds.Swiss, matches, bracket: null);
+
+        // Assert
+        weeks.Should().ContainSingle();
+        weeks[0].Order.Should().Be(1);
+        weeks[0].Label.Should().Be("Ronda 1 (suizo)");
+        weeks.Should().NotContain(w => w.Label == "Otros (suizo)");
     }
 
     private static ProviderMatchDto CrearPartido(

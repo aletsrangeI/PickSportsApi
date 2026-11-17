@@ -16,6 +16,11 @@ public class WeekConfiguration : IEntityTypeConfiguration<Week>
 
         builder.HasIndex(w => new { w.SeasonId, w.WeekNumber }).IsUnique();
         builder.HasIndex(w => new { w.SeasonId, w.StageId });
+        // Las jornadas de proveedor no repiten (temporada, etapa, etiqueta): defensa contra jornadas duplicadas.
+        // Las jornadas de ESPN no tienen etapa (StageId nulo) y quedan fuera del filtro.
+        builder.HasIndex(w => new { w.SeasonId, w.StageId, w.Label })
+            .IsUnique()
+            .HasFilter("\"StageId\" IS NOT NULL");
 
         builder.HasOne(w => w.Season)
             .WithMany(s => s.Weeks)

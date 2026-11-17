@@ -22,4 +22,12 @@ public static class StageKinds
 
     /// <summary>Fase previa de clasificación (Play-In).</summary>
     public const string PlayIn = "PLAY_IN";
+
+    /// <summary>
+    /// Verdadera para las etapas de eliminación directa (<see cref="PlayIn"/>, <see cref="SingleElim"/> y <see cref="DoubleElim"/>).
+    /// </summary>
+    public static bool IsKnockout(string? kind) =>
+        string.Equals(kind, PlayIn, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(kind, SingleElim, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(kind, DoubleElim, StringComparison.OrdinalIgnoreCase);
 }

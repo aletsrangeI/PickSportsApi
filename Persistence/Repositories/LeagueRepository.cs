@@ -1,3 +1,4 @@
+using Domain.Common;
 using Domain.Entities;
 using Interface.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -37,7 +38,7 @@ public class LeagueRepository : GenericRepository<League>, ILeagueRepository
     {
         return await _dbSet.AsNoTracking()
             .FirstOrDefaultAsync(l => l.Active
-                && l.Provider == "PANDASCORE"
+                && l.Provider == ProviderCodes.PandaScore
                 && l.ProviderLeagueId == providerLeagueId);
     }
 }

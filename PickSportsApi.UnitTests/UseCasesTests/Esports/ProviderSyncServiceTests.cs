@@ -465,6 +465,172 @@ public class ProviderSyncServiceTests
         _mockLogger.Verify(l => l.LogWarning(It.IsAny<string>(), It.IsAny<object[]>()), Times.Once);
     }
 
+    // ── 10b. Partido terminado con ganador pero sin marcador (C6) ─────────────
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConPartidoBo3TerminadoSinResultados_ReconstruyeDosACeroParaElGanadorLocal()
+    {
+        // Arrange
+        ArrangeState();
+        ArrangeCompetition();
+        var providerMatch = CreateMatch(
+            numberOfGames: 3, winnerTeamId: 11, results: Array.Empty<ProviderResultDto>());
+        ArrangePlan(providerMatch.Id);
+        ArrangeDelta(providerMatch);
+        ArrangeSerieTournaments();
+        ArrangeTournamentMatches(providerMatch);
+
+        // Act
+        await CreateService().SyncDeltaAsync();
+
+        // Assert
+        var created = _insertedMatches.Should().ContainSingle().Subject;
+        created.HomeScore.Should().Be(2);
+        created.AwayScore.Should().Be(0);
+        created.BestOf.Should().Be(3);
+        created.WinnerAbbr.Should().Be("T1");
+        _mockLogger.Verify(
+            l => l.LogWarning(It.Is<string>(m => m.Contains("marcador reconstruido")), It.IsAny<object[]>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConPartidoBo5TerminadoSinResultados_ReconstruyeTresACeroParaElGanadorVisitante()
+    {
+        // Arrange
+        ArrangeState();
+        ArrangeCompetition();
+        var providerMatch = CreateMatch(
+            numberOfGames: 5, winnerTeamId: 12, results: Array.Empty<ProviderResultDto>());
+        ArrangePlan(providerMatch.Id);
+        ArrangeDelta(providerMatch);
+        ArrangeSerieTournaments();
+        ArrangeTournamentMatches(providerMatch);
+
+        // Act
+        await CreateService().SyncDeltaAsync();
+
+        // Assert
+        var created = _insertedMatches.Should().ContainSingle().Subject;
+        created.HomeScore.Should().Be(0);
+        created.AwayScore.Should().Be(3);
+        created.WinnerAbbr.Should().Be("GEN");
+    }
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConResultadosReales_NoReconstruyeElMarcador()
+    {
+        // Arrange
+        ArrangeState();
+        ArrangeCompetition();
+        var providerMatch = CreateMatch();
+        ArrangePlan(providerMatch.Id);
+        ArrangeDelta(providerMatch);
+        ArrangeSerieTournaments();
+        ArrangeTournamentMatches(providerMatch);
+
+        // Act
+        await CreateService().SyncDeltaAsync();
+
+        // Assert
+        var created = _insertedMatches.Should().ContainSingle().Subject;
+        created.HomeScore.Should().Be(3);
+        created.AwayScore.Should().Be(1);
+        created.WinnerAbbr.Should().Be("T1");
+        _mockLogger.Verify(
+            l => l.LogWarning(It.Is<string>(m => m.Contains("marcador reconstruido")), It.IsAny<object[]>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConPartidoPostSinGanadorNiResultados_ConservaCeroACeroYSinGanador()
+    {
+        // Arrange
+        ArrangeState();
+        ArrangeCompetition();
+        var providerMatch = CreateMatch(
+            winnerTeamId: null, results: Array.Empty<ProviderResultDto>());
+        ArrangePlan(providerMatch.Id);
+        ArrangeDelta(providerMatch);
+        ArrangeSerieTournaments();
+        ArrangeTournamentMatches(providerMatch);
+
+        // Act
+        await CreateService().SyncDeltaAsync();
+
+        // Assert
+        var created = _insertedMatches.Should().ContainSingle().Subject;
+        created.HomeScore.Should().Be(0);
+        created.AwayScore.Should().Be(0);
+        created.WinnerAbbr.Should().BeNull();
+        _mockLogger.Verify(
+            l => l.LogWarning(It.Is<string>(m => m.Contains("marcador reconstruido")), It.IsAny<object[]>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConGanadorQueNoEsOponenteYMarcadorVacio_NoReconstruyeNada()
+    {
+        // Arrange
+        ArrangeState();
+        ArrangeCompetition();
+        var providerMatch = CreateMatch(
+            numberOfGames: 3, winnerTeamId: 999, results: Array.Empty<ProviderResultDto>());
+        ArrangePlan(providerMatch.Id);
+        ArrangeDelta(providerMatch);
+        ArrangeSerieTournaments();
+        ArrangeTournamentMatches(providerMatch);
+
+        // Act
+        await CreateService().SyncDeltaAsync();
+
+        // Assert
+        var created = _insertedMatches.Should().ContainSingle().Subject;
+        created.HomeScore.Should().Be(0);
+        created.AwayScore.Should().Be(0);
+        created.WinnerAbbr.Should().BeNull();
+        _mockLogger.Verify(
+            l => l.LogWarning(It.Is<string>(m => m.Contains("marcador reconstruido")), It.IsAny<object[]>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConPartidoExistenteTerminadoSinResultados_ReconstruyeElMarcadorGuardado()
+    {
+        // Arrange
+        ArrangeState();
+        ArrangeCompetition();
+        var providerMatch = CreateMatch(
+            numberOfGames: 3, winnerTeamId: 12, results: Array.Empty<ProviderResultDto>());
+        ArrangePlan(providerMatch.Id);
+        ArrangeDelta(providerMatch);
+        ArrangeSerieTournaments();
+        ArrangeTournamentMatches(providerMatch);
+
+        var existing = new DbMatch
+        {
+            Id = 777,
+            WeekId = 100,
+            EspnGameId = "ps:1001",
+            DateUtc = BaseDate,
+            StatusState = "pre",
+            HomeTeamId = 1,
+            AwayTeamId = 2,
+            Active = true
+        };
+        _mockMatches.Setup(m => m.GetByEspnGameIdsAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(new List<DbMatch> { existing });
+
+        // Act
+        await CreateService().SyncDeltaAsync();
+
+        // Assert
+        existing.StatusState.Should().Be("post");
+        existing.HomeScore.Should().Be(0);
+        existing.AwayScore.Should().Be(2);
+        existing.WinnerAbbr.Should().Be("GEN");
+    }
+
     // ── 11. La etapa existente actualiza sus extremos y se reordena ───────────
 
     [Fact]
@@ -646,6 +812,26 @@ public class ProviderSyncServiceTests
         _mockSeasons.Verify(s => s.UpdateAsync(vieja), Times.Once);
     }
 
+    // ── 13b. Ninguna temporada tiene fechas (C5) ──────────────────────────────
+
+    [Fact]
+    public async Task DiscoverNewSeriesAsync_ConDosTemporadasSinFechas_GanaLaDeMayorId()
+    {
+        // Arrange
+        var antigua = CreateSeason(101, 9001, null, null, isCurrent: true);
+        var reciente = CreateSeason(102, 9002, null, null, isCurrent: false);
+        ArrangeProviderLeague(antigua, reciente);
+
+        // Act
+        await CreateService().DiscoverNewSeriesAsync();
+
+        // Assert
+        reciente.IsCurrent.Should().BeTrue();
+        antigua.IsCurrent.Should().BeFalse();
+        _mockSeasons.Verify(s => s.UpdateAsync(reciente), Times.Once);
+        _mockSeasons.Verify(s => s.UpdateAsync(antigua), Times.Once);
+    }
+
     [Fact]
     public async Task DiscoverNewSeriesAsync_ConTemporadaSinSerieDeProveedor_NoLaTocaNunca()
     {
@@ -705,6 +891,102 @@ public class ProviderSyncServiceTests
         terminada.IsCurrent.Should().BeFalse();
         _mockSeasons.Verify(s => s.UpdateAsync(enCurso), Times.Once);
         _mockSeasons.Verify(s => s.UpdateAsync(terminada), Times.Once);
+    }
+
+    // ── 14. Jornadas vacías (C8) ──────────────────────────────────────────────
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConPlanCuyosPartidosNoTienenFecha_NoCreaJornada()
+    {
+        // Arrange
+        ArrangeState();
+        ArrangeCompetition();
+        var sinFecha = new ProviderMatchDto(
+            1001,
+            "Grand final: T1 vs GEN",
+            null,
+            "not_started",
+            5,
+            ProviderTournamentId,
+            ProviderSerieId,
+            ProviderLeagueId,
+            new List<ProviderOpponentDto>
+            {
+                new(11, "T1", "T1 Esports", "https://cdn.example/t1.png"),
+                new(12, "GEN", "Gen.G", "https://cdn.example/gen.png")
+            },
+            new List<ProviderResultDto>(),
+            null,
+            Array.Empty<ProviderPrevMatchDto>(),
+            false,
+            BaseDate.AddHours(1));
+
+        ArrangePlan(sinFecha.Id);
+        ArrangeDelta(sinFecha);
+        ArrangeSerieTournaments();
+        ArrangeTournamentMatches(sinFecha);
+
+        // Act
+        var result = await CreateService().SyncDeltaAsync();
+
+        // Assert
+        _insertedWeeks.Should().BeEmpty();
+        _mockWeeks.Verify(w => w.InsertAsync(It.IsAny<Week>()), Times.Never);
+        _insertedMatches.Should().BeEmpty();
+        result.WeeksCreated.Should().Be(0);
+    }
+
+    // ── 15. Concurrencia entre el worker y POST run (C7) ──────────────────────
+
+    [Fact]
+    public async Task SyncDeltaAsync_DosLlamadasConcurrentes_SeSerializanYNoSolapanLaConsulta()
+    {
+        // Arrange
+        ArrangeState();
+        _mockLeagues.Setup(l => l.GetByProviderLeagueIdAsync(ProviderLeagueId)).ReturnsAsync((League?)null);
+
+        var providerMatch = CreateMatch();
+        var primeraConsultaIniciada = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var liberarPrimeraConsulta = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var consultasIniciadas = 0;
+        var consultasEnCurso = 0;
+        var solapamientos = 0;
+
+        _mockClient
+            .Setup(c => c.GetModifiedMatchesAsync(It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                var numero = Interlocked.Increment(ref consultasIniciadas);
+                var enCurso = Interlocked.Increment(ref consultasEnCurso);
+                if (enCurso > 1) Interlocked.Increment(ref solapamientos);
+
+                if (numero == 1)
+                {
+                    primeraConsultaIniciada.TrySetResult(true);
+                    await liberarPrimeraConsulta.Task;
+                }
+
+                Interlocked.Decrement(ref consultasEnCurso);
+                return (IReadOnlyList<ProviderMatchDto>)new[] { providerMatch };
+            });
+
+        var servicio = CreateService();
+
+        // Act: la primera llamada se queda dentro de la consulta al proveedor; la segunda debe esperar el candado.
+        var primera = servicio.SyncDeltaAsync();
+        await primeraConsultaIniciada.Task;
+
+        var segunda = servicio.SyncDeltaAsync();
+        await Task.Delay(200);
+        var iniciadasMientrasLaPrimeraRetiene = Volatile.Read(ref consultasIniciadas);
+
+        liberarPrimeraConsulta.TrySetResult(true);
+        await Task.WhenAll(primera, segunda);
+
+        // Assert
+        iniciadasMientrasLaPrimeraRetiene.Should().Be(1);
+        consultasIniciadas.Should().Be(2);
+        solapamientos.Should().Be(0);
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -869,13 +1151,16 @@ public class ProviderSyncServiceTests
         string status = "finished",
         long? winnerTeamId = 11,
         IReadOnlyList<ProviderOpponentDto>? opponents = null,
-        DateTime? scheduledAt = null)
+        DateTime? scheduledAt = null,
+        IReadOnlyList<ProviderResultDto>? results = null)
     {
         opponents ??= new List<ProviderOpponentDto>
         {
             new(11, "T1", "T1 Esports", "https://cdn.example/t1.png"),
             new(12, "GEN", "Gen.G", "https://cdn.example/gen.png")
         };
+
+        results ??= new List<ProviderResultDto> { new(11, 3), new(12, 1) };
 
         return new ProviderMatchDto(
             id,
@@ -887,7 +1172,7 @@ public class ProviderSyncServiceTests
             ProviderSerieId,
             ProviderLeagueId,
             opponents,
-            new List<ProviderResultDto> { new(11, 3), new(12, 1) },
+            results,
             winnerTeamId,
             Array.Empty<ProviderPrevMatchDto>(),
             false,

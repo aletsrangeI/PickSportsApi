@@ -54,7 +54,9 @@ public class LolWeekBuilder : ILolWeekBuilder
 
             if ((currentDate - previousDate).Days >= 3)
             {
-                result.Add(CreateWeekPlan(result.Count + 1, $"Semana {result.Count + 1}", currentGroup));
+                if (CreateWeekPlan(result.Count + 1, $"Semana {result.Count + 1}", currentGroup) is { } plan)
+                    result.Add(plan);
+
                 currentGroup = new List<ProviderMatchDto>();
             }
 
@@ -62,38 +64,55 @@ public class LolWeekBuilder : ILolWeekBuilder
             previousDate = currentDate;
         }
 
-        result.Add(CreateWeekPlan(result.Count + 1, $"Semana {result.Count + 1}", currentGroup));
+        if (CreateWeekPlan(result.Count + 1, $"Semana {result.Count + 1}", currentGroup) is { } lastPlan)
+            result.Add(lastPlan);
         return result;
     }
 
     private static IReadOnlyList<WeekPlan> BuildSwiss(IReadOnlyList<ProviderMatchDto> matches)
     {
         var grouped = new SortedDictionary<int, List<ProviderMatchDto>>();
+        var otherMatches = new List<ProviderMatchDto>();
 
         foreach (var match in matches)
         {
-            if (string.IsNullOrWhiteSpace(match.Name))
-                continue;
-
-            var regexMatch = SwissRoundRegex.Match(match.Name);
-            if (!regexMatch.Success)
-                continue;
-
-            var roundNumber = int.Parse(regexMatch.Groups[1].Value);
-            if (!grouped.TryGetValue(roundNumber, out var list))
+            if (!string.IsNullOrWhiteSpace(match.Name))
             {
-                list = new List<ProviderMatchDto>();
-                grouped[roundNumber] = list;
+                var regexMatch = SwissRoundRegex.Match(match.Name);
+                if (regexMatch.Success)
+                {
+                    var roundNumber = int.Parse(regexMatch.Groups[1].Value);
+                    if (!grouped.TryGetValue(roundNumber, out var list))
+                    {
+                        list = new List<ProviderMatchDto>();
+                        grouped[roundNumber] = list;
+                    }
+
+                    list.Add(match);
+                    continue;
+                }
             }
 
-            list.Add(match);
+            if (match.Opponents is { Count: 2 } && match.ScheduledAtUtc.HasValue)
+            {
+                otherMatches.Add(match);
+            }
         }
 
-        var result = new List<WeekPlan>(grouped.Count);
+        var result = new List<WeekPlan>(grouped.Count + (otherMatches.Count > 0 ? 1 : 0));
         foreach (var (roundNumber, groupMatches) in grouped)
         {
             var ordered = OrderChronologically(groupMatches);
-            result.Add(CreateWeekPlan(roundNumber, $"Ronda {roundNumber} (suizo)", ordered));
+            if (CreateWeekPlan(roundNumber, $"Ronda {roundNumber} (suizo)", ordered) is { } plan)
+                result.Add(plan);
+        }
+
+        if (otherMatches.Count > 0)
+        {
+            var nextOrder = grouped.Count > 0 ? grouped.Keys.Max() + 1 : 1;
+            var orderedOthers = OrderChronologically(otherMatches);
+            if (CreateWeekPlan(nextOrder, "Otros (suizo)", orderedOthers) is { } otherPlan)
+                result.Add(otherPlan);
         }
 
         return result;
@@ -117,6 +136,8 @@ public class LolWeekBuilder : ILolWeekBuilder
         {
             if (match.Opponents is null || match.Opponents.Count != 2)
                 continue;
+            if (!match.ScheduledAtUtc.HasValue)
+                continue;
 
             var effectiveName = ResolveMatchName(match, bracketNamesById);
             var label = BracketLabelFormatter.Format(effectiveName);
@@ -139,10 +160,10 @@ public class LolWeekBuilder : ILolWeekBuilder
             .ToList();
 
         var result = new List<WeekPlan>(orderedGroups.Count);
-        for (var i = 0; i < orderedGroups.Count; i++)
+        foreach (var (label, groupMatches) in orderedGroups)
         {
-            var (label, groupMatches) = orderedGroups[i];
-            result.Add(CreateWeekPlan(i + 1, label, groupMatches));
+            if (CreateWeekPlan(result.Count + 1, label, groupMatches) is { } plan)
+                result.Add(plan);
         }
 
         return result;
@@ -170,7 +191,7 @@ public class LolWeekBuilder : ILolWeekBuilder
             .ThenBy(m => m.Id)
             .ToList();
 
-    private static WeekPlan CreateWeekPlan(int order, string label, List<ProviderMatchDto> orderedMatches)
+    private static WeekPlan? CreateWeekPlan(int order, string label, List<ProviderMatchDto> orderedMatches)
     {
         DateTime? minUtc = null;
         DateTime? maxUtc = null;
@@ -187,12 +208,14 @@ public class LolWeekBuilder : ILolWeekBuilder
             }
         }
 
-        var fallback = DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc);
+        if (!minUtc.HasValue || !maxUtc.HasValue)
+            return null;
+
         return new WeekPlan(
             Order: order,
             Label: label,
-            StartUtc: minUtc ?? fallback,
-            EndUtc: maxUtc ?? fallback,
+            StartUtc: minUtc.Value,
+            EndUtc: maxUtc.Value,
             MatchIds: matchIds);
     }
 

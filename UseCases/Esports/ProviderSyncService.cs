@@ -1,4 +1,5 @@
 using Common;
+using Domain.Common;
 using Domain.Entities;
 using DTO.Providers;
 using Interface.Persistence;
@@ -15,7 +16,7 @@ namespace UseCases.Esports;
 public class ProviderSyncService : IProviderSyncService
 {
     /// <summary>Identificador del proveedor en <see cref="ProviderSyncState"/> y en <see cref="League.Provider"/>.</summary>
-    public const string Provider = "PANDASCORE";
+    public const string Provider = ProviderCodes.PandaScore;
 
     /// <summary>Prefijo de los identificadores del proveedor (el índice de <c>EspnGameId</c> es global).</summary>
     private const string ProviderIdPrefix = "ps:";
@@ -31,6 +32,13 @@ public class ProviderSyncService : IProviderSyncService
 
     /// <summary>Tamaño máximo de <see cref="ProviderSyncState.LastError"/>.</summary>
     private const int MaxErrorLength = 500;
+
+    /// <summary>
+    /// Serializa las sincronizaciones del mismo proceso: el worker y <c>POST run</c> pueden coincidir y
+    /// duplicarían llamadas al proveedor y escrituras. El candado es estático porque cada petición crea
+    /// una instancia distinta del servicio.
+    /// </summary>
+    private static readonly SemaphoreSlim SyncGate = new(1, 1);
 
     private readonly IUnitOfWork _unitOfWork;
     private readonly IEsportsProviderClient _client;
@@ -60,6 +68,20 @@ public class ProviderSyncService : IProviderSyncService
     // ═══════════════════════════════════════════════════════════════════════════
 
     public async Task<ProviderSyncResultDto> SyncDeltaAsync(CancellationToken ct = default)
+    {
+        // Dos sincronizaciones simultáneas (worker y POST run) se serializan: la segunda espera aquí.
+        await SyncGate.WaitAsync(ct);
+        try
+        {
+            return await SyncDeltaCoreAsync(ct);
+        }
+        finally
+        {
+            SyncGate.Release();
+        }
+    }
+
+    private async Task<ProviderSyncResultDto> SyncDeltaCoreAsync(CancellationToken ct)
     {
         var state = await _unitOfWork.ProviderSyncStates.GetAsync(Provider);
         if (state is null)
@@ -164,9 +186,10 @@ public class ProviderSyncService : IProviderSyncService
 
                 if (season is null && !discoverAttempted)
                 {
-                    // Una sola pasada de descubrimiento por ciclo, nunca una por serie.
+                    // Una sola pasada de descubrimiento por ciclo, nunca una por serie. Se usa la versión
+                    // interna: el delta ya tiene el candado y esperar aquí se bloquearía a sí mismo.
                     discoverAttempted = true;
-                    await DiscoverNewSeriesAsync(accumulator, ct);
+                    await DiscoverNewSeriesCoreAsync(accumulator, ct);
                     season = await _unitOfWork.Seasons.GetByProviderSerieIdAsync(league.Id, serieGroup.Key);
                 }
 
@@ -361,8 +384,21 @@ public class ProviderSyncService : IProviderSyncService
         var existingWeeks = await GetSeasonWeeksAsync(season, accumulator);
         var planWeeks = new List<(WeekPlan Plan, Week Week)>();
 
+        var matchById = allMatches
+            .GroupBy(m => m.Id)
+            .ToDictionary(g => g.Key, g => g.First());
+
         foreach (var plan in plans)
         {
+            // Una jornada sin ningún partido jugable y con fecha no se crea ni se actualiza: quedaría
+            // vacía en el calendario y bloquearía la publicación de su etapa.
+            var hasPlayableMatch = plan.MatchIds.Any(matchId =>
+                matchById.TryGetValue(matchId, out var plannedMatch)
+                && plannedMatch.Opponents.Count == 2
+                && plannedMatch.ScheduledAtUtc.HasValue);
+
+            if (!hasPlayableMatch) continue;
+
             var week = existingWeeks.FirstOrDefault(w =>
                 w.StageId == stage.Id && string.Equals(w.Label, plan.Label, StringComparison.Ordinal));
 
@@ -399,10 +435,6 @@ public class ProviderSyncService : IProviderSyncService
 
             planWeeks.Add((plan, week));
         }
-
-        var matchById = allMatches
-            .GroupBy(m => m.Id)
-            .ToDictionary(g => g.Key, g => g.First());
 
         var candidateIds = planWeeks.SelectMany(p => p.Plan.MatchIds).Distinct().ToList();
         var existingByGameId = new Dictionary<string, Match>(StringComparer.Ordinal);
@@ -477,6 +509,22 @@ public class ProviderSyncService : IProviderSyncService
         var awayScore = ResolveScore(providerMatch, away.TeamId);
         var bestOf = Math.Max(1, providerMatch.NumberOfGames);
         var winnerAbbr = ResolveWinnerAbbr(providerMatch, statusState, home, away);
+
+        // Un partido terminado con ganador pero sin `results` (walkover, abandono) llegaría 0-0 y el motor
+        // de puntuación lo trataría como empatado ("Somnífero"). Se reconstruye el marcador mínimo que
+        // gana la serie; un partido sin ganador reconocido conserva 0-0.
+        var winnerTeamId = ResolveWinnerTeamId(providerMatch, statusState, home, away);
+        if (winnerTeamId is not null && homeScore == 0 && awayScore == 0)
+        {
+            var winnerGames = bestOf / 2 + 1;
+            if (winnerTeamId == home.TeamId) homeScore = winnerGames;
+            else awayScore = winnerGames;
+
+            _logger.LogWarning(
+                "[PandaScore] El partido {0} terminó con ganador pero sin marcador; marcador reconstruido {1}-{2}.",
+                providerMatch.Id, homeScore, awayScore);
+        }
+
         var scheduledAt = providerMatch.ScheduledAtUtc!.Value;
         var gameId = ToProviderGameId(providerMatch.Id);
 
@@ -555,6 +603,23 @@ public class ProviderSyncService : IProviderSyncService
     private static int ResolveScore(ProviderMatchDto providerMatch, long teamId) =>
         providerMatch.Results.FirstOrDefault(r => r.TeamId == teamId)?.Score ?? 0;
 
+    /// <summary>
+    /// Ganador reconocido del partido ya terminado (siempre uno de sus dos oponentes); <c>null</c> en
+    /// cualquier otro caso. No registra advertencias: de eso se encarga <see cref="ResolveWinnerAbbr"/>.
+    /// </summary>
+    private static long? ResolveWinnerTeamId(
+        ProviderMatchDto providerMatch,
+        string statusState,
+        ProviderOpponentDto home,
+        ProviderOpponentDto away)
+    {
+        if (statusState != FinishedStatusState) return null;
+        if (providerMatch.WinnerTeamId == home.TeamId) return home.TeamId;
+        if (providerMatch.WinnerTeamId == away.TeamId) return away.TeamId;
+
+        return null;
+    }
+
     private string? ResolveWinnerAbbr(
         ProviderMatchDto providerMatch,
         string statusState,
@@ -584,14 +649,26 @@ public class ProviderSyncService : IProviderSyncService
     // ALTA DE SERIES NUEVAS (DIARIA)
     // ═══════════════════════════════════════════════════════════════════════════
 
-    public async Task<int> DiscoverNewSeriesAsync(CancellationToken ct = default) =>
-        await DiscoverNewSeriesAsync(null, ct);
+    public async Task<int> DiscoverNewSeriesAsync(CancellationToken ct = default)
+    {
+        // Mismo candado que el delta: el worker puede lanzar el descubrimiento mientras corre un POST run.
+        await SyncGate.WaitAsync(ct);
+        try
+        {
+            return await DiscoverNewSeriesCoreAsync(null, ct);
+        }
+        finally
+        {
+            SyncGate.Release();
+        }
+    }
 
     /// <summary>
     /// Descubrimiento de series con el acumulador del ciclo: las series creadas aquí se anotan para que
-    /// el delta no las vuelva a sincronizar en la misma pasada.
+    /// el delta no las vuelva a sincronizar en la misma pasada. Sin candado: lo toma el llamador público
+    /// y la llamada interna del delta ya lo tiene.
     /// </summary>
-    private async Task<int> DiscoverNewSeriesAsync(SyncAccumulator? cycleAccumulator, CancellationToken ct)
+    private async Task<int> DiscoverNewSeriesCoreAsync(SyncAccumulator? cycleAccumulator, CancellationToken ct)
     {
         var createdSeasons = 0;
         var utcNow = DateTime.UtcNow;
@@ -731,8 +808,10 @@ public class ProviderSyncService : IProviderSyncService
 
     /// <summary>
     /// Regla de vigencia, en orden: (a) la que está en curso con el inicio más reciente; (b) la próxima
-    /// por empezar con el inicio más cercano; (c) la terminada más recientemente. Una temporada está en
-    /// curso desde su inicio hasta un día después de su fin (el día de cierre cuenta).
+    /// por empezar con el inicio más cercano; (c) la terminada más recientemente; (d) si ninguna de las
+    /// anteriores elige (por ejemplo, una serie sin <c>begin_at</c>/<c>end_at</c> y sin partidos
+    /// programados), la última registrada, es decir, la de mayor <see cref="BaseEntity.Id"/>. Una
+    /// temporada está en curso desde su inicio hasta un día después de su fin (el día de cierre cuenta).
     /// </summary>
     private static Season? SelectCurrentSeason(List<Season> providerSeasons, DateTime now)
     {
@@ -758,7 +837,10 @@ public class ProviderSyncService : IProviderSyncService
             .Where(s => s.EndDate.HasValue)
             .OrderByDescending(s => s.EndDate)
             .ThenByDescending(s => s.Id)
-            .FirstOrDefault();
+            .FirstOrDefault()
+            // (d) Ninguna temporada tiene fechas utilizables: sin esto la liga se quedaría sin vigente y el
+            // aprovisionamiento respondería "se carga automáticamente" para siempre.
+            ?? providerSeasons.OrderByDescending(s => s.Id).FirstOrDefault();
     }
 
     // ═══════════════════════════════════════════════════════════════════════════

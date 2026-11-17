@@ -110,7 +110,7 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
                     var seasonLeague = seasonsDict.TryGetValue(seasonId, out var seasonEntity)
                         ? await _unitOfWork.Leagues.GetAsync(seasonEntity.LeagueId)
                         : null;
-                    if (seasonLeague == null || string.Equals(seasonLeague.Provider, "ESPN", StringComparison.OrdinalIgnoreCase))
+                    if (seasonLeague == null || seasonLeague.UsesEspn)
                     {
                         totalNotificationsSent += await ProcessMondayLiguillaAnnouncementAsync(quiniela, seasonId, weeks, todayDateStr, nowUtc, ct);
                     }
@@ -211,7 +211,7 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
         var league = await _unitOfWork.Leagues.GetAsync(quiniela.LeagueId.Value);
         if (league is null) return 0;
 
-        if (!string.Equals(league.Provider, "ESPN", StringComparison.OrdinalIgnoreCase)) return 0;
+        if (!league.UsesEspn) return 0;
 
         if (string.IsNullOrWhiteSpace(league.KnockoutFormatCode))
         {

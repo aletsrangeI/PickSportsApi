@@ -66,9 +66,7 @@ public class EspnSyncService : IEspnSyncService
     /// Indica si la liga se sincroniza con ESPN. Las ligas de proveedor (por ejemplo, PandaScore)
     /// no se sincronizan aquí: no se llama a HTTP ni se escribe nada para ellas (SPEC-028).
     /// </summary>
-    private static bool IsEspnLeague(League league) =>
-        string.IsNullOrWhiteSpace(league.Provider) ||
-        string.Equals(league.Provider, "ESPN", StringComparison.OrdinalIgnoreCase);
+    private static bool IsEspnLeague(League league) => league.UsesEspn;
 
     private static SyncResult ProviderNotEspn() =>
         new(false, 0, 0, 0, "ERROR", "La liga no usa ESPN como proveedor");

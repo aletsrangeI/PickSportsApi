@@ -16,27 +16,24 @@ public class SeasonProvisioner : ISeasonProvisioner
 
     private readonly IUnitOfWork _unitOfWork;
     private readonly IEspnSyncService _espnSync;
-    private readonly IProviderSyncService _providerSync;
     private readonly IAppLogger<SeasonProvisioner> _logger;
 
     public SeasonProvisioner(
         IUnitOfWork unitOfWork,
         IEspnSyncService espnSync,
-        IProviderSyncService providerSync,
         IAppLogger<SeasonProvisioner> logger)
     {
         _unitOfWork = unitOfWork;
         _espnSync = espnSync;
-        _providerSync = providerSync;
         _logger = logger;
     }
 
     public async Task<SeasonProvisionResult> EnsureReadyAsync(League league, CancellationToken ct = default)
     {
         // Las ligas de proveedor (PandaScore) no se siembran desde ESPN: su temporada la descubre el sync.
-        if (!string.Equals(league.Provider, "ESPN", StringComparison.OrdinalIgnoreCase))
+        if (!league.UsesEspn)
         {
-            return await EnsureReadyFromProviderAsync(league, ct);
+            return await EnsureReadyFromProviderAsync(league);
         }
 
         var season = await _unitOfWork.Seasons.GetCurrentSeasonAsync(league.Id);
@@ -101,30 +98,17 @@ public class SeasonProvisioner : ISeasonProvisioner
 
     /// <summary>
     /// Camino de las ligas de proveedor (PandaScore): no fabrica temporadas ni llama a ESPN.
-    /// Si la liga aún no tiene serie descubierta, dispara el descubrimiento y vuelve a consultar.
+    /// Tampoco llama al proveedor dentro de la petición del usuario (spec §5): las series las descubre
+    /// <c>ProviderSyncBackgroundWorker</c> al arrancar y cada 24 h.
     /// </summary>
-    private async Task<SeasonProvisionResult> EnsureReadyFromProviderAsync(League league, CancellationToken ct)
+    private async Task<SeasonProvisionResult> EnsureReadyFromProviderAsync(League league)
     {
         var season = await _unitOfWork.Seasons.GetCurrentSeasonAsync(league.Id);
 
         if (season == null)
         {
-            try
-            {
-                await _providerSync.DiscoverNewSeriesAsync(ct);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError("[H-011] Excepción al descubrir series del proveedor para la liga {0}: {1}", league.Code, ex.Message);
-                return new SeasonProvisionResult(null, false, false, MensajeCalendarioDeProveedor);
-            }
-
-            season = await _unitOfWork.Seasons.GetCurrentSeasonAsync(league.Id);
-            if (season == null)
-            {
-                _logger.LogInformation("[H-011] La liga {0} aún no tiene temporada de proveedor descubierta.", league.Code);
-                return new SeasonProvisionResult(null, false, false, MensajeCalendarioDeProveedor);
-            }
+            _logger.LogInformation("[H-011] La liga {0} aún no tiene temporada de proveedor descubierta.", league.Code);
+            return new SeasonProvisionResult(null, false, false, MensajeCalendarioDeProveedor);
         }
 
         var weeks = await _unitOfWork.Weeks.GetBySeasonIdAsync(season.Id);

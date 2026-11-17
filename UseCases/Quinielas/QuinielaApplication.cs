@@ -7,6 +7,8 @@ using DTO.Quiniela;
 using Interface.Mapping;
 using Interface.Persistence;
 using Interface.UseCases;
+using Microsoft.Extensions.Options;
+using UseCases.Esports;
 using UseCases.Scoring;
 using Validator.Quiniela;
 
@@ -19,19 +21,22 @@ public class QuinielaApplication : IQuinielaApplication
     private readonly CreateQuinielaDtoValidator _createValidator;
     private readonly JoinQuinielaDtoValidator _joinValidator;
     private readonly ISeasonProvisioner? _seasonProvisioner;
+    private readonly IOptions<PandaScoreOptions>? _pandaScoreOptions;
 
     public QuinielaApplication(
         IUnitOfWork unitOfWork,
         IAppMapper mapper,
         CreateQuinielaDtoValidator createValidator,
         JoinQuinielaDtoValidator joinValidator,
-        ISeasonProvisioner? seasonProvisioner = null)
+        ISeasonProvisioner? seasonProvisioner = null,
+        IOptions<PandaScoreOptions>? pandaScoreOptions = null)
     {
         _unitOfWork = unitOfWork;
         _mapper = mapper;
         _createValidator = createValidator;
         _joinValidator = joinValidator;
         _seasonProvisioner = seasonProvisioner;
+        _pandaScoreOptions = pandaScoreOptions;
     }
 
     public async Task<Response<QuinielaResponseDto>> CreateAsync(int userId, CreateQuinielaDto request)
@@ -563,7 +568,13 @@ public class QuinielaApplication : IQuinielaApplication
         try
         {
             var leagues = await _unitOfWork.Leagues.GetActiveLeaguesWithSportAsync();
-            response.Data = _mapper.ToLeagueDTOList(leagues);
+
+            // Las ligas de proveedor (PandaScore) solo se ofrecen si la integración está encendida:
+            // encenderlas sin token dejaría quinielas que nunca reciben calendario (SPEC-028 §5).
+            var pandaScoreHabilitado = _pandaScoreOptions?.Value.Enabled == true;
+            var visibles = leagues.Where(l => l.UsesEspn || pandaScoreHabilitado);
+
+            response.Data = _mapper.ToLeagueDTOList(visibles);
             response.isSuccess = true;
             response.Message = "Ligas obtenidas exitosamente.";
         }

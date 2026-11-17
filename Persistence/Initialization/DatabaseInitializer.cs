@@ -180,7 +180,7 @@ public class DatabaseInitializer
                     EspnApiPath = string.Empty,
                     SportKey = "esports",
                     WeeksCount = 0,
-                    Provider = "PANDASCORE",
+                    Provider = ProviderCodes.PandaScore,
                     ProviderLeagueId = l.ProviderLeagueId,
                     Active = true,
                     Created = DateTime.UtcNow

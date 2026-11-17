@@ -1,4 +1,5 @@
 using Common;
+using Domain.Common;
 using Domain.Entities;
 using DTO.Notifications;
 using Interface.Persistence;
@@ -168,17 +169,10 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
 
         foreach (var season in seasons)
         {
-            // Las jornadas de Liguilla/Playoffs no se procesan para quinielas de temporada regular (SPEC-020)
+            // Las jornadas de Liguilla/Playoffs o etapas de llave no se procesan para quinielas de temporada regular (SPEC-020 / SPEC-028)
             var seasonLeague = await unitOfWork.Leagues.GetAsync(season.LeagueId);
-
-            // Las ligas de otro proveedor (por ejemplo, PandaScore) no se sondean ni se califican desde ESPN (SPEC-028).
-            // Una liga nula se procesa igual que antes; solo se omite cuando el proveedor es explícitamente distinto.
-            if (seasonLeague != null && !string.Equals(seasonLeague.Provider, "ESPN", StringComparison.OrdinalIgnoreCase))
-            {
-                _logger.LogInformation("[EspnLiveWorker] Temporada '{0}' omitida: la liga usa el proveedor {1}, no ESPN.",
-                    season.Name, seasonLeague.Provider);
-                continue;
-            }
+            var usesEspn = seasonLeague == null || seasonLeague.UsesEspn;
+            var knockoutStageIds = await GetKnockoutStageIdsAsync(season.Id, usesEspn, unitOfWork);
 
             var seasonWeeks = (await unitOfWork.Weeks.GetBySeasonIdAsync(season.Id))
                 .Where(w => w.Active)
@@ -187,7 +181,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
 
             var weeks = seasonWeeks
                 .Where(w => w.Status == "PUBLISHED" || w.Status == "LOCKED")
-                .Where(w => seasonLeague?.IsPlayoffWeek(w.WeekNumber) != true)
+                .Where(w => !IsExcludedRegularWeek(w, seasonLeague, knockoutStageIds))
                 .ToList();
 
             // Self-healing: Si no hay ninguna jornada en juego o publicada en la temporada regular,
@@ -197,19 +191,35 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
             {
                 var lastScoredWeek = seasonWeeks
                     .Where(w => w.Status == "SCORED")
-                    .Where(w => seasonLeague?.IsPlayoffWeek(w.WeekNumber) != true)
+                    .Where(w => !IsExcludedRegularWeek(w, seasonLeague, knockoutStageIds))
                     .OrderByDescending(w => w.WeekNumber)
                     .FirstOrDefault();
 
-                var targetNextWeekNumber = lastScoredWeek != null ? lastScoredWeek.WeekNumber + 1 : 1;
-                var nextDraftWeek = seasonWeeks.FirstOrDefault(w => w.WeekNumber == targetNextWeekNumber && string.Equals(w.Status, "DRAFT", StringComparison.OrdinalIgnoreCase));
+                Week? nextDraftWeek = null;
+                if (usesEspn)
+                {
+                    var targetNextWeekNumber = lastScoredWeek != null ? lastScoredWeek.WeekNumber + 1 : 1;
+                    var candidate = seasonWeeks.FirstOrDefault(w =>
+                        w.WeekNumber == targetNextWeekNumber &&
+                        string.Equals(w.Status, "DRAFT", StringComparison.OrdinalIgnoreCase));
 
-                if (nextDraftWeek != null && seasonLeague?.IsPlayoffWeek(nextDraftWeek.WeekNumber) != true)
+                    if (candidate != null && !IsExcludedRegularWeek(candidate, seasonLeague, knockoutStageIds))
+                    {
+                        nextDraftWeek = candidate;
+                    }
+                }
+                else
+                {
+                    var lastScoredNumber = lastScoredWeek?.WeekNumber ?? 0;
+                    nextDraftWeek = await FindNextProviderDraftWeekAsync(seasonWeeks, lastScoredNumber, knockoutStageIds, unitOfWork);
+                }
+
+                if (nextDraftWeek != null)
                 {
                     _logger.LogInformation("[EspnLiveWorker] Self-healing: Temporada '{0}' sin jornadas activas. Auto-publicando jornada {1} (ID={2}).",
                         season.Name, nextDraftWeek.WeekNumber, nextDraftWeek.Id);
                     var quinielas = await GetQuinielasForWeekAsync(nextDraftWeek, season, unitOfWork);
-                    await PublishNextWeekInternalAsync(nextDraftWeek, quinielas, unitOfWork, espnSync, webPush, ct);
+                    await PublishNextWeekInternalAsync(nextDraftWeek, quinielas, unitOfWork, espnSync, webPush, ct, usesEspn);
                     weeks.Add(nextDraftWeek);
                 }
             }
@@ -249,7 +259,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
                     var oldestSync = matchesBefore.Any() ? matchesBefore.Min(m => m.LastSyncUtc) : DateTime.MinValue;
                     var isMaintenanceSyncDue = (nowUtc - oldestSync) >= TimeSpan.FromHours(6);
 
-                    var shouldSyncWithEspn = isMatchWindowActive || isMaintenanceSyncDue;
+                    var shouldSyncWithEspn = usesEspn && (isMatchWindowActive || isMaintenanceSyncDue);
 
                     if (shouldSyncWithEspn)
                     {
@@ -286,7 +296,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
 
                     if (allFinished && week.Status == "LOCKED")
                     {
-                        await CloseAndScoreWeekAsync(week, season, unitOfWork, scoringApp, webPush, espnSync, ct);
+                        await CloseAndScoreWeekAsync(week, season, unitOfWork, scoringApp, webPush, espnSync, ct, usesEspn);
                     }
 
                     // Coleccionar partidos pendientes para calcular el tiempo óptimo de sueño
@@ -569,7 +579,8 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
         IScoringApplication scoringApp,
         IWebPushNotificationService webPush,
         IEspnSyncService espnSync,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool usesEspn = true)
     {
         _logger.LogInformation("[EspnLiveWorker] Concluyendo y calificando jornada {0} (ID={1}).", week.WeekNumber, week.Id);
 
@@ -611,19 +622,36 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
         // Auto-publicar la siguiente jornada si existe y está en DRAFT
         try
         {
-            var nextWeekNumber = week.WeekNumber + 1;
-            var seasonWeeks = (await unitOfWork.Weeks.GetBySeasonIdAsync(season.Id)).ToList();
-            var nextWeek = seasonWeeks.FirstOrDefault(w => w.WeekNumber == nextWeekNumber);
+            var seasonWeeks = (await unitOfWork.Weeks.GetBySeasonIdAsync(season.Id))
+                .Where(w => w.Active)
+                .OrderBy(w => w.WeekNumber)
+                .ToList();
             var league = await unitOfWork.Leagues.GetAsync(season.LeagueId);
 
-            if (nextWeek != null && league?.IsPlayoffWeek(nextWeek.WeekNumber) == true)
+            if (usesEspn)
             {
-                // Fin de la temporada regular: la Liguilla se juega aparte (SPEC-017), no se publica para picks
-                _logger.LogInformation("[EspnLiveWorker] Jornada {0} es de Liguilla: no se publica (fin de temporada regular).", nextWeek.WeekNumber);
+                var nextWeekNumber = week.WeekNumber + 1;
+                var nextWeek = seasonWeeks.FirstOrDefault(w => w.WeekNumber == nextWeekNumber);
+
+                if (nextWeek != null && league?.IsPlayoffWeek(nextWeek.WeekNumber) == true)
+                {
+                    // Fin de la temporada regular: la Liguilla se juega aparte (SPEC-017), no se publica para picks
+                    _logger.LogInformation("[EspnLiveWorker] Jornada {0} es de Liguilla: no se publica (fin de temporada regular).", nextWeek.WeekNumber);
+                }
+                else if (nextWeek != null && string.Equals(nextWeek.Status, "DRAFT", StringComparison.OrdinalIgnoreCase))
+                {
+                    await PublishNextWeekInternalAsync(nextWeek, quinielas, unitOfWork, espnSync, webPush, ct, usesEspn);
+                }
             }
-            else if (nextWeek != null && string.Equals(nextWeek.Status, "DRAFT", StringComparison.OrdinalIgnoreCase))
+            else
             {
-                await PublishNextWeekInternalAsync(nextWeek, quinielas, unitOfWork, espnSync, webPush, ct);
+                var knockoutStageIds = await GetKnockoutStageIdsAsync(season.Id, usesEspn: false, unitOfWork);
+                var nextWeek = await FindNextProviderDraftWeekAsync(seasonWeeks, week.WeekNumber, knockoutStageIds, unitOfWork);
+
+                if (nextWeek != null)
+                {
+                    await PublishNextWeekInternalAsync(nextWeek, quinielas, unitOfWork, espnSync, webPush, ct, usesEspn);
+                }
             }
         }
         catch (Exception pubEx)
@@ -638,7 +666,8 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
         IUnitOfWork unitOfWork,
         IEspnSyncService espnSync,
         IWebPushNotificationService webPush,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool usesEspn = true)
     {
         try
         {
@@ -657,22 +686,25 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
             await unitOfWork.Save(ct);
             _logger.LogInformation("[EspnLiveWorker] Siguiente jornada {0} (ID={1}) publicada automáticamente.", nextWeek.WeekNumber, nextWeek.Id);
 
-            // Sincronizar partidos desde ESPN para la jornada recién publicada
-            try
+            // Sincronizar partidos desde ESPN para la jornada recién publicada (solo ligas ESPN)
+            if (usesEspn)
             {
-                await espnSync.SyncWeekAsync(nextWeek.Id, ct);
-                var syncedMatches = (await unitOfWork.Matches.GetByWeekIdAsync(nextWeek.Id)).ToList();
-                var syncedFirstMatch = syncedMatches.OrderBy(m => m.DateUtc).FirstOrDefault()?.DateUtc;
-                if (syncedFirstMatch.HasValue && nextWeek.FirstGameUtc != syncedFirstMatch.Value)
+                try
                 {
-                    nextWeek.FirstGameUtc = syncedFirstMatch.Value;
-                    await unitOfWork.Weeks.UpdateAsync(nextWeek);
-                    await unitOfWork.Save(ct);
+                    await espnSync.SyncWeekAsync(nextWeek.Id, ct);
+                    var syncedMatches = (await unitOfWork.Matches.GetByWeekIdAsync(nextWeek.Id)).ToList();
+                    var syncedFirstMatch = syncedMatches.OrderBy(m => m.DateUtc).FirstOrDefault()?.DateUtc;
+                    if (syncedFirstMatch.HasValue && nextWeek.FirstGameUtc != syncedFirstMatch.Value)
+                    {
+                        nextWeek.FirstGameUtc = syncedFirstMatch.Value;
+                        await unitOfWork.Weeks.UpdateAsync(nextWeek);
+                        await unitOfWork.Save(ct);
+                    }
                 }
-            }
-            catch (Exception syncEx)
-            {
-                _logger.LogWarning("[EspnLiveWorker] No se pudieron sincronizar partidos inmediatamente para la jornada {0}: {1}", nextWeek.WeekNumber, syncEx.Message);
+                catch (Exception syncEx)
+                {
+                    _logger.LogWarning("[EspnLiveWorker] No se pudieron sincronizar partidos inmediatamente para la jornada {0}: {1}", nextWeek.WeekNumber, syncEx.Message);
+                }
             }
 
             // Notificar a las quinielas que la nueva jornada está disponible para pronósticos
@@ -692,5 +724,62 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
         {
             _logger.LogError("[EspnLiveWorker] Error al intentar publicar la jornada {0}: {1}", nextWeek.WeekNumber, pubEx.Message);
         }
+    }
+
+    private static async Task<HashSet<int>> GetKnockoutStageIdsAsync(
+        int seasonId,
+        bool usesEspn,
+        IUnitOfWork unitOfWork)
+    {
+        if (usesEspn)
+        {
+            return new HashSet<int>();
+        }
+
+        var stages = await unitOfWork.Stages.GetBySeasonAsync(seasonId);
+        if (stages == null)
+        {
+            return new HashSet<int>();
+        }
+
+        return stages
+            .Where(s => StageKinds.IsKnockout(s.Kind))
+            .Select(s => s.Id)
+            .ToHashSet();
+    }
+
+    private static bool IsExcludedRegularWeek(
+        Week week,
+        League? league,
+        IReadOnlySet<int> knockoutStageIds)
+    {
+        if (league?.IsPlayoffWeek(week.WeekNumber) == true)
+        {
+            return true;
+        }
+
+        return week.StageId.HasValue && knockoutStageIds.Contains(week.StageId.Value);
+    }
+
+    private static async Task<Week?> FindNextProviderDraftWeekAsync(
+        IReadOnlyList<Week> seasonWeeks,
+        int afterWeekNumber,
+        IReadOnlySet<int> knockoutStageIds,
+        IUnitOfWork unitOfWork)
+    {
+        var candidate = seasonWeeks
+            .Where(w => w.WeekNumber > afterWeekNumber)
+            .Where(w => string.Equals(w.Status, "DRAFT", StringComparison.OrdinalIgnoreCase))
+            .Where(w => !w.StageId.HasValue || !knockoutStageIds.Contains(w.StageId.Value))
+            .OrderBy(w => w.WeekNumber)
+            .FirstOrDefault();
+
+        if (candidate == null)
+        {
+            return null;
+        }
+
+        var matches = await unitOfWork.Matches.GetByWeekIdAsync(candidate.Id);
+        return matches?.Any() == true ? candidate : null;
     }
 }

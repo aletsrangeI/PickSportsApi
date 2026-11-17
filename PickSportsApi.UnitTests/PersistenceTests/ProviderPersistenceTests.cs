@@ -332,6 +332,22 @@ public class ProviderPersistenceTests : IDisposable
         indicePorSerie.GetFilter().Should().Be("\"ProviderSerieId\" IS NOT NULL");
     }
 
+    [Fact]
+    public void ModeloDeWeeks_ElIndiceUnicoPorEtapaYEtiquetaSoloAplicaLasJornadasConEtapa()
+    {
+        // Arrange: EF InMemory no aplica índices únicos, así que se inspecciona el modelo construido
+        var semanas = _context.Model.FindEntityType(typeof(Week));
+        semanas.Should().NotBeNull();
+
+        // Act
+        var indicePorEtiqueta = semanas!.GetIndexes().Single(i =>
+            i.Properties.Select(p => p.Name).SequenceEqual(new[] { "SeasonId", "StageId", "Label" }));
+
+        // Assert: sin filtro, las jornadas de ESPN (StageId nulo) chocarían entre sí
+        indicePorEtiqueta.IsUnique.Should().BeTrue();
+        indicePorEtiqueta.GetFilter().Should().Be("\"StageId\" IS NOT NULL");
+    }
+
     private async Task SeedAsync()
     {
         var initializer = new DatabaseInitializer(_context, new NullLogger<DatabaseInitializer>());

@@ -38,6 +38,8 @@ public class EspnProviderGuardTests
     private readonly Mock<IQuinielaRepository> _mockQuinielas = new();
     private readonly Mock<IPickRepository> _mockPicks = new();
     private readonly Mock<ILeagueRepository> _mockLeagues = new();
+    private readonly Mock<ISportRepository> _mockSports = new();
+    private readonly Mock<ICompetitionStageRepository> _mockStages = new();
 
     // ── Servicio de sincronización de ESPN (H1) ───────────────────────────────
     private readonly Mock<IHttpClientFactory> _mockHttpClientFactory = new();
@@ -55,6 +57,8 @@ public class EspnProviderGuardTests
         _mockUow.Setup(u => u.Quinielas).Returns(_mockQuinielas.Object);
         _mockUow.Setup(u => u.Picks).Returns(_mockPicks.Object);
         _mockUow.Setup(u => u.Leagues).Returns(_mockLeagues.Object);
+        _mockUow.Setup(u => u.Sports).Returns(_mockSports.Object);
+        _mockUow.Setup(u => u.Stages).Returns(_mockStages.Object);
 
         _mockSyncUow.Setup(u => u.Seasons).Returns(_mockSyncSeasons.Object);
         _mockSyncUow.Setup(u => u.Weeks).Returns(_mockSyncWeeks.Object);
@@ -62,11 +66,12 @@ public class EspnProviderGuardTests
     }
 
     [Fact]
-    public async Task ProcessAutomationCycle_ConTemporadasDePandaScoreYEspn_SoloProcesaLaDeEspn()
+    public async Task ProcessAutomationCycle_ConTemporadasDePandaScoreYEspn_SoloSincronizaConEspnLaDeEspn()
     {
         // Arrange: una temporada de Liga MX (ESPN) sin jornadas activas —la J11 está SCORED y la J12 en
         // DRAFT, así que el self-healing la publica y la sincroniza— y otra de LoL (PANDASCORE) con su
-        // jornada publicada. Preparación de la temporada ESPN copiada de
+        // jornada publicada, que el worker procesa (consulta sus etapas y la bloquea) pero nunca sincroniza con ESPN.
+        // Preparación de la temporada ESPN copiada de
         // ProcessAutomationCycle_TemporadaSinJornadasActivas_AutoPublicaSiguienteEnDraft_SelfHealing.
         var worker = new EspnLiveScoreBackgroundWorker(_mockScopeFactory.Object, _mockWorkerLogger.Object);
 
@@ -108,7 +113,12 @@ public class EspnProviderGuardTests
         _mockLeagues.Setup(l => l.GetAsync(EspnLeagueId))
             .ReturnsAsync(new League { Id = EspnLeagueId, Code = "mex.1", Name = "Liga MX", EspnApiPath = "sports/soccer/mex.1", Provider = "ESPN", WeeksCount = 17 });
         _mockLeagues.Setup(l => l.GetAsync(PandascoreLeagueId))
-            .ReturnsAsync(new League { Id = PandascoreLeagueId, Code = "lck", Name = "LCK", Provider = "PANDASCORE", EspnApiPath = string.Empty, WeeksCount = 0 });
+            .ReturnsAsync(new League { Id = PandascoreLeagueId, SportId = 5, Code = "lck", Name = "LCK", Provider = "PANDASCORE", EspnApiPath = string.Empty, WeeksCount = 0 });
+        _mockSports.Setup(s => s.GetAsync(5))
+            .ReturnsAsync(new Sport { Id = 5, Code = "LOL", Name = "League of Legends", HasDraw = false, Active = true });
+
+        // La temporada de proveedor sí consulta sus etapas (para excluir las jornadas de llave); aquí no tiene.
+        _mockStages.Setup(s => s.GetBySeasonAsync(2)).ReturnsAsync(new List<CompetitionStage>());
 
         _mockWeeks.Setup(w => w.GetBySeasonIdAsync(1)).ReturnsAsync(new List<Week> { week11, week12 });
         _mockWeeks.Setup(w => w.GetBySeasonIdAsync(2)).ReturnsAsync(new List<Week> { lolWeek });
@@ -126,10 +136,13 @@ public class EspnProviderGuardTests
             _mockScoringApp.Object,
             default);
 
-        // Assert: solo la jornada de la liga ESPN se publica y se sincroniza; la de LoL ni siquiera se consulta
+        // Assert: solo la jornada de la liga ESPN se sincroniza con ESPN; la de LoL se procesa
+        // (sus etapas se consultan y su jornada se bloquea) pero jamás se sincroniza contra ESPN.
+        lolWeek.Status.Should().Be("LOCKED");
+        _mockStages.Verify(s => s.GetBySeasonAsync(2), Times.Once);
         _mockEspnSync.Verify(e => e.SyncWeekAsync(29, It.IsAny<CancellationToken>()), Times.Once);
         _mockEspnSync.Verify(e => e.SyncWeekAsync(200, It.IsAny<CancellationToken>()), Times.Never);
-        _mockWeeks.Verify(w => w.GetBySeasonIdAsync(2), Times.Never);
+        _mockEspnSync.Verify(e => e.SyncFullSeasonAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

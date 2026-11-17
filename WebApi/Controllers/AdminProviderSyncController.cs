@@ -1,3 +1,4 @@
+using Domain.Common;
 using DTO.Providers;
 using Interface.Persistence;
 using Interface.Providers;
@@ -14,7 +15,7 @@ namespace WebApi.Controllers;
 [Route("api/admin/provider-sync")]
 public class AdminProviderSyncController : ControllerBase
 {
-    private const string PandaScoreProvider = "PANDASCORE";
+    private const string PandaScoreProvider = ProviderCodes.PandaScore;
 
     private readonly IProviderSyncService _syncService;
     private readonly IUnitOfWork _unitOfWork;

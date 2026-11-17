@@ -15,10 +15,9 @@ public class SeasonProvisionerTests
 
     private readonly Mock<IUnitOfWork> _uow = new();
     private readonly Mock<IEspnSyncService> _espn = new();
-    private readonly Mock<IProviderSyncService> _provider = new();
     private readonly Mock<IAppLogger<SeasonProvisioner>> _logger = new();
 
-    private SeasonProvisioner CreateSut() => new(_uow.Object, _espn.Object, _provider.Object, _logger.Object);
+    private SeasonProvisioner CreateSut() => new(_uow.Object, _espn.Object, _logger.Object);
 
     private static League Champions() => new() { Id = 3, Code = "uefa.champions", Name = "UEFA Champions League", SportKey = "soccer", Active = true };
 
@@ -314,12 +313,34 @@ public class SeasonProvisionerTests
     }
 
     [Fact]
-    public async Task EnsureReadyAsync_PandascoreLeagueWithoutSeasonNorDiscovery_AsksToRetryWithoutCreatingNorCallingEspn()
+    public void Constructor_NoDependeDeIProviderSyncService()
     {
-        // Arrange: LCK de PandaScore todavía no tiene serie descubierta
+        // Arrange: el descubrimiento de series es del worker en segundo plano, nunca de una petición de usuario
+        var dependencias = typeof(SeasonProvisioner).GetConstructors()
+            .SelectMany(c => c.GetParameters())
+            .Select(p => p.ParameterType);
+
+        // Act & Assert
+        Assert.DoesNotContain(typeof(IProviderSyncService), dependencias);
+    }
+
+    [Fact]
+    public async Task EnsureReadyAsync_PandascoreLeagueWithoutSeason_AsksToRetryWithoutCallingProviderNorInsertingAnything()
+    {
+        // Arrange: LCK de PandaScore todavía no tiene serie descubierta. Aquí no se descubre nada (lo hace el worker)
+        // y no se escribe en ningún repositorio. Los mocks estrictos fallan si alguien intenta otra operación.
         var league = LckPandascore();
-        _uow.Setup(u => u.Seasons.GetCurrentSeasonAsync(293)).ReturnsAsync((Season?)null);
-        _provider.Setup(p => p.DiscoverNewSeriesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(0);
+        var seasons = new Mock<ISeasonRepository>(MockBehavior.Strict);
+        seasons.Setup(s => s.GetCurrentSeasonAsync(293)).ReturnsAsync((Season?)null);
+        var weeks = new Mock<IWeekRepository>(MockBehavior.Strict);
+        var leagues = new Mock<ILeagueRepository>(MockBehavior.Strict);
+        var matches = new Mock<IMatchRepository>(MockBehavior.Strict);
+        var stages = new Mock<ICompetitionStageRepository>(MockBehavior.Strict);
+        _uow.Setup(u => u.Seasons).Returns(seasons.Object);
+        _uow.Setup(u => u.Weeks).Returns(weeks.Object);
+        _uow.Setup(u => u.Leagues).Returns(leagues.Object);
+        _uow.Setup(u => u.Matches).Returns(matches.Object);
+        _uow.Setup(u => u.Stages).Returns(stages.Object);
 
         // Act
         var result = await CreateSut().EnsureReadyAsync(league);
@@ -329,42 +350,12 @@ public class SeasonProvisionerTests
         Assert.False(result.Created);
         Assert.False(result.HasWeeks);
         Assert.Equal(MensajeCalendarioDeProveedor, result.Warning);
-        _provider.Verify(p => p.DiscoverNewSeriesAsync(It.IsAny<CancellationToken>()), Times.Once);
-        _uow.Verify(u => u.Seasons.InsertAsync(It.IsAny<Season>()), Times.Never);
-        _espn.Verify(e => e.SyncFullSeasonAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
         Assert.Equal(17, league.WeeksCount);
-    }
-
-    [Fact]
-    public async Task EnsureReadyAsync_PandascoreLeagueWithoutSeason_DiscoveryCreatesItAndEspnIsNeverCalled()
-    {
-        // Arrange: el descubrimiento del proveedor registra la serie y la segunda consulta ya la encuentra
-        var descubierta = new Season
-        {
-            Id = 77,
-            LeagueId = 293,
-            Year = 2026,
-            SeasonType = 1,
-            Name = "LCK 2026",
-            IsCurrent = true,
-            ProviderSerieId = 10419,
-            Active = true
-        };
-        _uow.SetupSequence(u => u.Seasons.GetCurrentSeasonAsync(293))
-            .ReturnsAsync((Season?)null)
-            .ReturnsAsync(descubierta);
-        _uow.Setup(u => u.Weeks.GetBySeasonIdAsync(77)).ReturnsAsync(new List<Week>());
-        _provider.Setup(p => p.DiscoverNewSeriesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
-
-        // Act
-        var result = await CreateSut().EnsureReadyAsync(LckPandascore());
-
-        // Assert
-        Assert.Same(descubierta, result.Season);
-        Assert.False(result.Created);
-        Assert.False(result.HasWeeks);
-        Assert.Contains("aún no tiene jornadas", result.Warning);
-        _uow.Verify(u => u.Seasons.InsertAsync(It.IsAny<Season>()), Times.Never);
+        seasons.Verify(s => s.InsertAsync(It.IsAny<Season>()), Times.Never);
+        weeks.Verify(w => w.InsertAsync(It.IsAny<Week>()), Times.Never);
+        leagues.Verify(l => l.InsertAsync(It.IsAny<League>()), Times.Never);
+        matches.Verify(m => m.InsertAsync(It.IsAny<Domain.Entities.Match>()), Times.Never);
+        stages.Verify(s => s.InsertAsync(It.IsAny<CompetitionStage>()), Times.Never);
         _espn.Verify(e => e.SyncFullSeasonAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
@@ -389,25 +380,6 @@ public class SeasonProvisionerTests
         _uow.Verify(u => u.Leagues.UpdateAsync(It.IsAny<League>()), Times.Never);
         _uow.Verify(u => u.Seasons.InsertAsync(It.IsAny<Season>()), Times.Never);
         _espn.Verify(e => e.SyncFullSeasonAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
-        _provider.Verify(p => p.DiscoverNewSeriesAsync(It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    [Fact]
-    public async Task EnsureReadyAsync_PandascoreDiscoveryThrows_DoesNotPropagateAndReturnsWaitMessage()
-    {
-        // Arrange
-        _uow.Setup(u => u.Seasons.GetCurrentSeasonAsync(293)).ReturnsAsync((Season?)null);
-        _provider.Setup(p => p.DiscoverNewSeriesAsync(It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new HttpRequestException("timeout"));
-
-        // Act
-        var result = await CreateSut().EnsureReadyAsync(LckPandascore());
-
-        // Assert
-        Assert.Null(result.Season);
-        Assert.Equal(MensajeCalendarioDeProveedor, result.Warning);
-        _uow.Verify(u => u.Seasons.InsertAsync(It.IsAny<Season>()), Times.Never);
-        _espn.Verify(e => e.SyncFullSeasonAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -428,7 +400,6 @@ public class SeasonProvisionerTests
         Assert.True(result.Created);
         Assert.Single(inserted);
         _espn.Verify(e => e.SyncFullSeasonAsync(55, It.IsAny<CancellationToken>()), Times.Once);
-        _provider.Verify(p => p.DiscoverNewSeriesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Theory]
