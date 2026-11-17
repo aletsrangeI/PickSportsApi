@@ -92,7 +92,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
         {
             var knockoutSync = services.GetRequiredService<IEspnKnockoutSyncService>();
             var leagues = (await unitOfWork.Leagues.GetAllAsync())
-                .Where(l => !string.IsNullOrEmpty(l.KnockoutFormatCode))
+                .Where(l => l.UsesEspn && !string.IsNullOrEmpty(l.KnockoutFormatCode))
                 .ToList();
 
             foreach (var league in leagues)
@@ -767,19 +767,21 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
         IReadOnlySet<int> knockoutStageIds,
         IUnitOfWork unitOfWork)
     {
-        var candidate = seasonWeeks
+        var candidates = seasonWeeks
             .Where(w => w.WeekNumber > afterWeekNumber)
             .Where(w => string.Equals(w.Status, "DRAFT", StringComparison.OrdinalIgnoreCase))
             .Where(w => !w.StageId.HasValue || !knockoutStageIds.Contains(w.StageId.Value))
-            .OrderBy(w => w.WeekNumber)
-            .FirstOrDefault();
+            .OrderBy(w => w.WeekNumber);
 
-        if (candidate == null)
+        foreach (var candidate in candidates)
         {
-            return null;
+            var matches = await unitOfWork.Matches.GetByWeekIdAsync(candidate.Id);
+            if (matches?.Any() == true)
+            {
+                return candidate;
+            }
         }
 
-        var matches = await unitOfWork.Matches.GetByWeekIdAsync(candidate.Id);
-        return matches?.Any() == true ? candidate : null;
+        return null;
     }
 }

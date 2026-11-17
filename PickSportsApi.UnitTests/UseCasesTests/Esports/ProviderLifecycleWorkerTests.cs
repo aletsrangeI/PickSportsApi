@@ -6,6 +6,7 @@ using DTO.Scoring;
 using FluentAssertions;
 using Interface.Persistence;
 using Interface.UseCases;
+using Interface.UseCases.Knockout;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using WebApi.BackgroundServices;
@@ -357,5 +358,124 @@ public class ProviderLifecycleWorkerTests
         hasActive.Should().BeTrue();
         _mockEspnSync.Verify(e => e.SyncWeekAsync(100, It.IsAny<CancellationToken>()), Times.Once);
         _mockStages.Verify(s => s.GetBySeasonAsync(It.IsAny<int>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ProcessAutomationCycle_TemporadaProveedorJornada2DraftVaciaY3ConPartido_PublicaJornada3()
+    {
+        // Arrange
+        var worker = CreateWorker();
+        var league = new League { Id = 20, SportId = 5, Provider = ProviderCodes.PandaScore, Name = "LCS", Active = true };
+        var season = new Season { Id = 1, LeagueId = 20, Name = "LCS Summer", Active = true };
+        var regularStage = new CompetitionStage { Id = 100, SeasonId = 1, Kind = StageKinds.RoundRobin, Order = 1, Active = true };
+
+        var week1Scored = new Week { Id = 1, SeasonId = 1, StageId = 100, WeekNumber = 1, Status = "SCORED", Active = true };
+        var week2EmptyDraft = new Week { Id = 2, SeasonId = 1, StageId = 100, WeekNumber = 2, Status = "DRAFT", Active = true };
+        var week3DraftWithMatch = new Week { Id = 3, SeasonId = 1, StageId = 100, WeekNumber = 3, Status = "DRAFT", Active = true };
+
+        var matchWeek3 = new DbMatch { Id = 301, WeekId = 3, StatusState = "pre", DateUtc = DateTime.UtcNow.AddDays(2), Active = true };
+        var quiniela = new Quiniela { Id = 50, LeagueId = 20, SeasonId = 1, IsActive = true, Name = "Quiniela LCS", Active = true };
+
+        _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season> { season });
+        _mockLeagues.Setup(l => l.GetAsync(20)).ReturnsAsync(league);
+        _mockStages.Setup(s => s.GetBySeasonAsync(1)).ReturnsAsync(new List<CompetitionStage> { regularStage });
+        _mockWeeks.Setup(w => w.GetBySeasonIdAsync(1)).ReturnsAsync(new List<Week> { week1Scored, week2EmptyDraft, week3DraftWithMatch });
+        _mockMatches.Setup(m => m.GetByWeekIdAsync(2)).ReturnsAsync(new List<DbMatch>());
+        _mockMatches.Setup(m => m.GetByWeekIdAsync(3)).ReturnsAsync(new List<DbMatch> { matchWeek3 });
+        _mockQuinielas.Setup(q => q.GetByLeagueIdAsync(20)).ReturnsAsync(new List<Quiniela> { quiniela });
+
+        // Act
+        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockWebPush.Object, _mockScoringApp.Object, default);
+
+        // Assert
+        week2EmptyDraft.Status.Should().Be("DRAFT");
+        week2EmptyDraft.PublishedAt.Should().BeNull();
+        week3DraftWithMatch.Status.Should().Be("PUBLISHED");
+        week3DraftWithMatch.PublishedAt.Should().NotBeNull();
+        week3DraftWithMatch.FirstGameUtc.Should().Be(matchWeek3.DateUtc);
+
+        _mockWeeks.Verify(w => w.UpdateAsync(week3DraftWithMatch), Times.Once);
+        _mockWeeks.Verify(w => w.UpdateAsync(week2EmptyDraft), Times.Never);
+        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
+            50,
+            It.Is<PushNotificationPayload>(p => p.Title.Contains("disponible") && p.Message.Contains("3")),
+            default), Times.Once);
+        _mockEspnSync.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ProcessAutomationCycle_TemporadaProveedorTodasJornadasDraftVacias_NoPublicaNinguna()
+    {
+        // Arrange
+        var worker = CreateWorker();
+        var league = new League { Id = 20, SportId = 5, Provider = ProviderCodes.PandaScore, Name = "LCS", Active = true };
+        var season = new Season { Id = 1, LeagueId = 20, Name = "LCS Summer", Active = true };
+        var regularStage = new CompetitionStage { Id = 100, SeasonId = 1, Kind = StageKinds.RoundRobin, Order = 1, Active = true };
+
+        var week1Scored = new Week { Id = 1, SeasonId = 1, StageId = 100, WeekNumber = 1, Status = "SCORED", Active = true };
+        var week2EmptyDraft = new Week { Id = 2, SeasonId = 1, StageId = 100, WeekNumber = 2, Status = "DRAFT", Active = true };
+        var week3EmptyDraft = new Week { Id = 3, SeasonId = 1, StageId = 100, WeekNumber = 3, Status = "DRAFT", Active = true };
+        var quiniela = new Quiniela { Id = 50, LeagueId = 20, SeasonId = 1, IsActive = true, Name = "Quiniela LCS", Active = true };
+
+        _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season> { season });
+        _mockLeagues.Setup(l => l.GetAsync(20)).ReturnsAsync(league);
+        _mockStages.Setup(s => s.GetBySeasonAsync(1)).ReturnsAsync(new List<CompetitionStage> { regularStage });
+        _mockWeeks.Setup(w => w.GetBySeasonIdAsync(1)).ReturnsAsync(new List<Week> { week1Scored, week2EmptyDraft, week3EmptyDraft });
+        _mockMatches.Setup(m => m.GetByWeekIdAsync(2)).ReturnsAsync(new List<DbMatch>());
+        _mockMatches.Setup(m => m.GetByWeekIdAsync(3)).ReturnsAsync(new List<DbMatch>());
+        _mockQuinielas.Setup(q => q.GetByLeagueIdAsync(20)).ReturnsAsync(new List<Quiniela> { quiniela });
+
+        // Act
+        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockWebPush.Object, _mockScoringApp.Object, default);
+
+        // Assert
+        week2EmptyDraft.Status.Should().Be("DRAFT");
+        week2EmptyDraft.PublishedAt.Should().BeNull();
+        week3EmptyDraft.Status.Should().Be("DRAFT");
+        week3EmptyDraft.PublishedAt.Should().BeNull();
+        _mockWeeks.Verify(w => w.UpdateAsync(It.IsAny<Week>()), Times.Never);
+        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), default), Times.Never);
+        _mockEspnSync.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task SyncKnockoutLeagues_LigaPandaScoreConFormatoYEspnConFormato_SoloSincronizaEspn()
+    {
+        // Arrange
+        var worker = CreateWorker();
+        var pandaLeague = new League
+        {
+            Id = 20,
+            SportId = 5,
+            Provider = ProviderCodes.PandaScore,
+            KnockoutFormatCode = KnockoutFormatCodes.NhlBestOf7,
+            Name = "LCS",
+            Active = true
+        };
+        var espnLeague = new League
+        {
+            Id = 10,
+            SportId = 1,
+            Provider = ProviderCodes.Espn,
+            KnockoutFormatCode = KnockoutFormatCodes.FmfLiguilla,
+            Name = "Liga MX",
+            Active = true
+        };
+
+        _mockLeagues.Setup(l => l.GetAllAsync()).ReturnsAsync(new List<League> { pandaLeague, espnLeague });
+
+        var mockKnockoutSync = new Mock<IEspnKnockoutSyncService>();
+        var mockServiceProvider = new Mock<IServiceProvider>();
+        mockServiceProvider
+            .Setup(sp => sp.GetService(typeof(IEspnKnockoutSyncService)))
+            .Returns(mockKnockoutSync.Object);
+
+        // Act
+        await worker.SyncKnockoutLeaguesAsync(mockServiceProvider.Object, _mockUow.Object, default);
+
+        // Assert
+        mockKnockoutSync.Verify(k => k.SyncLeagueAsync(10, It.IsAny<CancellationToken>()), Times.Once);
+        mockKnockoutSync.Verify(k => k.SyncLeagueAsync(20, It.IsAny<CancellationToken>()), Times.Never);
+        mockKnockoutSync.VerifyNoOtherCalls();
     }
 }

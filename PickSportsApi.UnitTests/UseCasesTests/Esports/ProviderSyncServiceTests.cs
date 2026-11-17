@@ -45,6 +45,15 @@ public class ProviderSyncServiceTests
     private Week? _week;
     private int _nextEntityId = 1000;
 
+    /// <summary>
+    /// Filas que devuelve la relectura por identificador. Por defecto son las mismas instancias que
+    /// entrega el resto de consultas; las pruebas de frescura registran aquí una copia distinta.
+    /// </summary>
+    private readonly Dictionary<int, Week> _freshWeeks = new();
+    private readonly Dictionary<int, Season> _freshSeasons = new();
+    private readonly Dictionary<int, CompetitionStage> _freshStages = new();
+    private readonly Dictionary<int, DbMatch> _freshMatches = new();
+
     public ProviderSyncServiceTests()
     {
         _mockUnitOfWork.Setup(u => u.Leagues).Returns(_mockLeagues.Object);
@@ -58,11 +67,29 @@ public class ProviderSyncServiceTests
 
         _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(Array.Empty<Season>());
 
+        _mockSeasons.Setup(s => s.GetAsync(It.IsAny<int>()))
+            .ReturnsAsync((int id) => _freshSeasons.TryGetValue(id, out var season) ? season : null!);
+        _mockStages.Setup(s => s.GetAsync(It.IsAny<int>()))
+            .ReturnsAsync((int id) => _freshStages.TryGetValue(id, out var stage) ? stage : null!);
+        _mockWeeks.Setup(w => w.GetAsync(It.IsAny<int>()))
+            .ReturnsAsync((int id) => _freshWeeks.TryGetValue(id, out var week) ? week : null!);
+        _mockMatches.Setup(m => m.GetAsync(It.IsAny<int>()))
+            .ReturnsAsync((int id) => _freshMatches.TryGetValue(id, out var match) ? match : null!);
+
+        _mockStages.Setup(s => s.InsertAsync(It.IsAny<CompetitionStage>()))
+            .Callback<CompetitionStage>(stage =>
+            {
+                stage.Id = ++_nextEntityId;
+                _freshStages[stage.Id] = stage;
+            })
+            .ReturnsAsync(true);
+
         _mockWeeks.Setup(w => w.InsertAsync(It.IsAny<Week>()))
             .Callback<Week>(week =>
             {
                 week.Id = ++_nextEntityId;
                 _insertedWeeks.Add(week);
+                _freshWeeks[week.Id] = week;
             })
             .ReturnsAsync(true);
 
@@ -83,9 +110,13 @@ public class ProviderSyncServiceTests
             {
                 match.Id = ++_nextEntityId;
                 _insertedMatches.Add(match);
+                _freshMatches[match.Id] = match;
             })
             .ReturnsAsync(true);
 
+        _mockClassifier
+            .Setup(c => c.Classify(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<IReadOnlyList<ProviderMatchDto>>()))
+            .Returns(StageKinds.Groups);
         _mockStatusMapper.Setup(m => m.ToStatusState(It.IsAny<string>())).Returns("pre");
         _mockStatusMapper.Setup(m => m.ToStatusState("finished")).Returns("post");
         _mockStatusMapper.Setup(m => m.ToStatusState("running")).Returns("in");
@@ -266,8 +297,7 @@ public class ProviderSyncServiceTests
             AwayTeamId = 2,
             Active = true
         };
-        _mockMatches.Setup(m => m.GetByEspnGameIdsAsync(It.IsAny<IEnumerable<string>>()))
-            .ReturnsAsync(new List<DbMatch> { existing });
+        ArrangeExistingMatches(existing);
 
         // Act
         var result = await CreateService().SyncDeltaAsync();
@@ -283,7 +313,7 @@ public class ProviderSyncServiceTests
     }
 
     [Fact]
-    public async Task SyncDeltaAsync_ConPartidoQueElPlanMueveAOtraJornada_ConservaLaJornadaYLosEquiposOriginales()
+    public async Task SyncDeltaAsync_ConPartidoQueElPlanMueveAOtraJornada_NoCreaJornadaYConservaLaOriginal()
     {
         // Arrange
         ArrangeState();
@@ -310,16 +340,13 @@ public class ProviderSyncServiceTests
             AwayTeamId = 2,
             Active = true
         };
-        _mockMatches.Setup(m => m.GetByEspnGameIdsAsync(It.IsAny<IEnumerable<string>>()))
-            .ReturnsAsync(new List<DbMatch> { existing });
+        ArrangeExistingMatches(existing);
 
         // Act
         await CreateService().SyncDeltaAsync();
 
-        // Assert
-        var otraJornada = _insertedWeeks.Should().ContainSingle().Subject;
-        otraJornada.Label.Should().Be("Semana 2");
-        otraJornada.Id.Should().NotBe(100);
+        // Assert: la etiqueta nueva no aporta ningún partido nuevo y no debe nacer vacía.
+        _insertedWeeks.Should().BeEmpty();
         existing.WeekId.Should().Be(100);
         existing.HomeTeamId.Should().Be(1);
         existing.AwayTeamId.Should().Be(2);
@@ -462,7 +489,9 @@ public class ProviderSyncServiceTests
         var created = _insertedMatches.Should().ContainSingle().Subject;
         created.StatusState.Should().Be("post");
         created.WinnerAbbr.Should().BeNull();
-        _mockLogger.Verify(l => l.LogWarning(It.IsAny<string>(), It.IsAny<object[]>()), Times.Once);
+        _mockLogger.Verify(
+            l => l.LogWarning(It.Is<string>(m => m.Contains("sin ganador")), It.IsAny<object[]>()),
+            Times.Once);
     }
 
     // ── 10b. Partido terminado con ganador pero sin marcador (C6) ─────────────
@@ -618,8 +647,7 @@ public class ProviderSyncServiceTests
             AwayTeamId = 2,
             Active = true
         };
-        _mockMatches.Setup(m => m.GetByEspnGameIdsAsync(It.IsAny<IEnumerable<string>>()))
-            .ReturnsAsync(new List<DbMatch> { existing });
+        ArrangeExistingMatches(existing);
 
         // Act
         await CreateService().SyncDeltaAsync();
@@ -655,6 +683,7 @@ public class ProviderSyncServiceTests
         };
         _mockStages.Setup(s => s.GetBySeasonAsync(20))
             .ReturnsAsync(new List<CompetitionStage> { etapaPrevia, stage });
+        _freshStages[etapaPrevia.Id] = etapaPrevia;
 
         var providerMatch = CreateMatch();
         ArrangePlan(providerMatch.Id);
@@ -926,6 +955,10 @@ public class ProviderSyncServiceTests
         ArrangeSerieTournaments();
         ArrangeTournamentMatches(sinFecha);
 
+        // El escenario debe tener realmente un partido sin fecha: el plan sí trae fechas, así que la
+        // jornada solo puede evitarse mirando el partido del proveedor.
+        sinFecha.ScheduledAtUtc.Should().BeNull();
+
         // Act
         var result = await CreateService().SyncDeltaAsync();
 
@@ -951,6 +984,7 @@ public class ProviderSyncServiceTests
         var consultasIniciadas = 0;
         var consultasEnCurso = 0;
         var solapamientos = 0;
+        var primeraConsultaTerminada = 0;
 
         _mockClient
             .Setup(c => c.GetModifiedMatchesAsync(It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
@@ -960,10 +994,17 @@ public class ProviderSyncServiceTests
                 var enCurso = Interlocked.Increment(ref consultasEnCurso);
                 if (enCurso > 1) Interlocked.Increment(ref solapamientos);
 
+                // La segunda consulta solo puede empezar cuando la primera ya salió de la suya.
+                if (numero == 2 && Volatile.Read(ref primeraConsultaTerminada) == 0)
+                {
+                    Interlocked.Increment(ref solapamientos);
+                }
+
                 if (numero == 1)
                 {
                     primeraConsultaIniciada.TrySetResult(true);
                     await liberarPrimeraConsulta.Task;
+                    Volatile.Write(ref primeraConsultaTerminada, 1);
                 }
 
                 Interlocked.Decrement(ref consultasEnCurso);
@@ -972,12 +1013,13 @@ public class ProviderSyncServiceTests
 
         var servicio = CreateService();
 
-        // Act: la primera llamada se queda dentro de la consulta al proveedor; la segunda debe esperar el candado.
+        // Act: la primera llamada se queda dentro de la consulta al proveedor; la segunda debe esperar el
+        // candado. No hay esperas por tiempo: la cadena de la segunda llamada es síncrona hasta la consulta,
+        // así que si el candado no la retuviera ya habría incrementado el contador.
         var primera = servicio.SyncDeltaAsync();
         await primeraConsultaIniciada.Task;
 
         var segunda = servicio.SyncDeltaAsync();
-        await Task.Delay(200);
         var iniciadasMientrasLaPrimeraRetiene = Volatile.Read(ref consultasIniciadas);
 
         liberarPrimeraConsulta.TrySetResult(true);
@@ -987,6 +1029,343 @@ public class ProviderSyncServiceTests
         iniciadasMientrasLaPrimeraRetiene.Should().Be(1);
         consultasIniciadas.Should().Be(2);
         solapamientos.Should().Be(0);
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════════
+    // 16. LA ESCRITURA NO DEVUELVE LA FILA A LOS VALORES LEÍDOS AL INICIO (R1)
+    // ═══════════════════════════════════════════════════════════════════════════
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConJornadaBloqueadaDespuesDeLaLectura_ConservaElEstadoYActualizaLasFechas()
+    {
+        // Arrange
+        ArrangeState();
+        ArrangeCompetition();
+
+        // La copia del ciclo dice DRAFT; la fila fresca ya está bloqueada por el worker de ciclo de vida.
+        var fresca = new Week
+        {
+            Id = _week!.Id,
+            SeasonId = _week.SeasonId,
+            WeekNumber = _week.WeekNumber,
+            Name = _week.Name,
+            Label = _week.Label,
+            StageId = _week.StageId,
+            Status = "LOCKED",
+            LockedAt = BaseDate.AddHours(-2),
+            StartDate = _week.StartDate,
+            EndDate = _week.EndDate,
+            Active = true
+        };
+        _mockWeeks.Setup(w => w.GetAsync(fresca.Id)).ReturnsAsync(fresca);
+        _mockWeeks.Setup(w => w.UpdateAsync(It.IsAny<Week>())).ReturnsAsync(true);
+
+        var nuevaFecha = BaseDate.AddDays(3);
+        var providerMatch = CreateMatch(id: 1002, scheduledAt: nuevaFecha);
+        ArrangePlan(providerMatch.Id);
+        ArrangeDelta(providerMatch);
+        ArrangeSerieTournaments();
+        ArrangeTournamentMatches(providerMatch);
+
+        // Act
+        await CreateService().SyncDeltaAsync();
+
+        // Assert
+        _mockWeeks.Verify(w => w.UpdateAsync(_week!), Times.Never);
+        _mockWeeks.Verify(
+            w => w.UpdateAsync(It.Is<Week>(week => week.Id == fresca.Id
+                && week.Status == "LOCKED"
+                && week.LockedAt == BaseDate.AddHours(-2)
+                && week.StartDate == nuevaFecha
+                && week.EndDate == nuevaFecha
+                && week.FirstGameUtc == nuevaFecha)),
+            Times.AtLeastOnce);
+    }
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConTemporadaFinalizadaDespuesDeLaLectura_ConservaIsFinishedAlRefrescarLaVigente()
+    {
+        // Arrange
+        var terminada = CreateSeason(101, 9001, DateTime.UtcNow.AddDays(-90), DateTime.UtcNow.AddDays(-30), isCurrent: true);
+        var enCurso = CreateSeason(102, 9002, DateTime.UtcNow.AddDays(-5), DateTime.UtcNow.AddDays(20), isCurrent: false);
+        ArrangeProviderLeague(terminada, enCurso);
+
+        // El administrador la finalizó entre la lectura del ciclo y la escritura.
+        var fresca = CreateSeason(101, 9001, terminada.StartDate, terminada.EndDate, isCurrent: true);
+        fresca.IsFinished = true;
+        fresca.FinishedAtUtc = DateTime.UtcNow.AddMinutes(-5);
+        _mockSeasons.Setup(s => s.GetAsync(101)).ReturnsAsync(fresca);
+
+        var actualizadas = new List<Season>();
+        _mockSeasons.Setup(s => s.UpdateAsync(It.IsAny<Season>()))
+            .Callback<Season>(season => actualizadas.Add(season))
+            .ReturnsAsync(true);
+
+        // Act
+        await CreateService().DiscoverNewSeriesAsync();
+
+        // Assert
+        var actualizada = actualizadas.Single(season => season.Id == 101);
+        actualizada.Should().BeSameAs(fresca);
+        actualizada.IsCurrent.Should().BeFalse();
+        actualizada.IsFinished.Should().BeTrue();
+        actualizada.FinishedAtUtc.Should().NotBeNull();
+        terminada.IsFinished.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConPartidoMarcadoDespuesDeLaLectura_ConservaLosCamposQueNoGestiona()
+    {
+        // Arrange
+        ArrangeState();
+        ArrangeCompetition();
+        var providerMatch = CreateMatch();
+        ArrangePlan(providerMatch.Id);
+        ArrangeDelta(providerMatch);
+        ArrangeSerieTournaments();
+        ArrangeTournamentMatches(providerMatch);
+
+        var existente = new DbMatch
+        {
+            Id = 777,
+            WeekId = 100,
+            EspnGameId = "ps:1001",
+            DateUtc = BaseDate,
+            StatusState = "pre",
+            HomeTeamId = 1,
+            AwayTeamId = 2,
+            IsUpset = false,
+            Venue = "Estadio viejo",
+            Active = true
+        };
+        ArrangeExistingMatches(existente);
+
+        var fresca = new DbMatch
+        {
+            Id = 777,
+            WeekId = 100,
+            EspnGameId = "ps:1001",
+            DateUtc = BaseDate,
+            StatusState = "pre",
+            HomeTeamId = 1,
+            AwayTeamId = 2,
+            IsUpset = true,
+            Venue = "Arena nueva",
+            Active = true
+        };
+        _mockMatches.Setup(m => m.GetAsync(777)).ReturnsAsync(fresca);
+
+        var actualizadas = new List<DbMatch>();
+        _mockMatches.Setup(m => m.UpdateAsync(It.IsAny<DbMatch>()))
+            .Callback<DbMatch>(match => actualizadas.Add(match))
+            .ReturnsAsync(true);
+
+        // Act
+        await CreateService().SyncDeltaAsync();
+
+        // Assert
+        var actualizada = actualizadas.Should().ContainSingle().Subject;
+        actualizada.Should().BeSameAs(fresca);
+        actualizada.StatusState.Should().Be("post");
+        actualizada.HomeScore.Should().Be(3);
+        actualizada.AwayScore.Should().Be(1);
+        actualizada.IsUpset.Should().BeTrue();
+        actualizada.Venue.Should().Be("Arena nueva");
+        existente.IsUpset.Should().BeFalse();
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════════
+    // 17. JORNADAS QUE NO SE CREAN VACÍAS Y FECHAS DE SUS PARTIDOS REALES (R2)
+    // ═══════════════════════════════════════════════════════════════════════════
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConEtiquetaNuevaCuyosPartidosYaExistenEnOtraJornada_NoCreaJornada()
+    {
+        // Arrange
+        ArrangeState();
+        ArrangeCompetition();
+        var providerMatch = CreateMatch();
+        _mockWeekBuilder
+            .Setup(b => b.Build(It.IsAny<string>(), It.IsAny<IReadOnlyList<ProviderMatchDto>>(), It.IsAny<IReadOnlyList<ProviderMatchDto>?>()))
+            .Returns(new List<WeekPlan>
+            {
+                new(2, "Semana 2", BaseDate.AddDays(2), BaseDate.AddDays(4), new List<long> { providerMatch.Id })
+            });
+        ArrangeDelta(providerMatch);
+        ArrangeSerieTournaments();
+        ArrangeTournamentMatches(providerMatch);
+
+        // El partido ya existe y cuelga de la jornada 100: una reprogramación movió el hueco de la etiqueta.
+        ArrangeExistingMatches(new DbMatch
+        {
+            Id = 777,
+            WeekId = 100,
+            EspnGameId = "ps:1001",
+            DateUtc = BaseDate,
+            StatusState = "pre",
+            HomeTeamId = 1,
+            AwayTeamId = 2,
+            Active = true
+        });
+
+        // Act
+        await CreateService().SyncDeltaAsync();
+
+        // Assert
+        _insertedWeeks.Should().BeEmpty();
+        _mockWeeks.Verify(w => w.InsertAsync(It.IsAny<Week>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConPartidoNuevoEnJornadaExistente_ConservaSusPartidosYExtiendeElFin()
+    {
+        // Arrange
+        ArrangeState();
+        ArrangeCompetition();
+
+        var antiguo = new DbMatch
+        {
+            Id = 900,
+            WeekId = _week!.Id,
+            EspnGameId = "ps:900",
+            DateUtc = BaseDate.AddDays(-3),
+            StatusState = "pre",
+            HomeTeamId = 1,
+            AwayTeamId = 2,
+            Active = true
+        };
+        _week.Matches.Add(antiguo);
+        _freshMatches[antiguo.Id] = antiguo;
+
+        var nuevaFecha = BaseDate.AddDays(5);
+        var providerMatch = CreateMatch(id: 1002, scheduledAt: nuevaFecha);
+        ArrangePlan(providerMatch.Id);
+        ArrangeDelta(providerMatch);
+        ArrangeSerieTournaments();
+        ArrangeTournamentMatches(providerMatch);
+
+        Week? actualizada = null;
+        _mockWeeks.Setup(w => w.UpdateAsync(It.IsAny<Week>()))
+            .Callback<Week>(week => actualizada = week)
+            .ReturnsAsync(true);
+
+        // Act
+        await CreateService().SyncDeltaAsync();
+
+        // Assert
+        _insertedWeeks.Should().BeEmpty();
+        _week.Matches.Should().ContainSingle(match => match.EspnGameId == "ps:900");
+        actualizada.Should().NotBeNull();
+        actualizada!.StartDate.Should().Be(BaseDate.AddDays(-3));
+        actualizada.EndDate.Should().Be(nuevaFecha);
+        actualizada.FirstGameUtc.Should().Be(BaseDate.AddDays(-3));
+        _insertedMatches.Should().ContainSingle().Which.WeekId.Should().Be(_week.Id);
+    }
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConEtiquetaNuevaConPartidosNuevos_CreaLaJornadaConLasFechasDeSusPartidos()
+    {
+        // Arrange
+        ArrangeState();
+        ArrangeCompetition();
+        var providerMatch = CreateMatch(id: 1002, scheduledAt: BaseDate.AddDays(2));
+        _mockWeekBuilder
+            .Setup(b => b.Build(It.IsAny<string>(), It.IsAny<IReadOnlyList<ProviderMatchDto>>(), It.IsAny<IReadOnlyList<ProviderMatchDto>?>()))
+            .Returns(new List<WeekPlan>
+            {
+                new(2, "Semana 2", BaseDate.AddDays(2), BaseDate.AddDays(4), new List<long> { providerMatch.Id })
+            });
+        ArrangeDelta(providerMatch);
+        ArrangeSerieTournaments();
+        ArrangeTournamentMatches(providerMatch);
+
+        // Act
+        await CreateService().SyncDeltaAsync();
+
+        // Assert
+        var nueva = _insertedWeeks.Should().ContainSingle().Subject;
+        nueva.Label.Should().Be("Semana 2");
+        nueva.WeekNumber.Should().Be(2);
+        nueva.StartDate.Should().Be(BaseDate.AddDays(2));
+        nueva.EndDate.Should().Be(BaseDate.AddDays(2));
+        _insertedMatches.Should().ContainSingle().Which.WeekId.Should().Be(nueva.Id);
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════════
+    // 18. EL KIND DEL CLASIFICADOR SE PERSISTE Y ALIMENTA AL CONSTRUCTOR DE JORNADAS (R3)
+    // ═══════════════════════════════════════════════════════════════════════════
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConTorneoConLlave_GuardaElKindDoubleElimYLoPasaAlPlanificador()
+    {
+        // Arrange
+        ArrangeState();
+        ArrangeCompetition();
+        _mockStages.Setup(s => s.GetBySeasonAsync(20)).ReturnsAsync(new List<CompetitionStage>());
+
+        _mockClassifier
+            .Setup(c => c.Classify(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<IReadOnlyList<ProviderMatchDto>>()))
+            .Returns(StageKinds.DoubleElim);
+        _mockWeekBuilder
+            .Setup(b => b.Build(It.IsAny<string>(), It.IsAny<IReadOnlyList<ProviderMatchDto>>(), It.IsAny<IReadOnlyList<ProviderMatchDto>?>()))
+            .Returns(new List<WeekPlan>());
+
+        var providerMatch = CreateMatch();
+        ArrangeDelta(providerMatch);
+        ArrangeSerieTournaments(hasBracket: true);
+        ArrangeTournamentMatches(providerMatch);
+        _mockClient
+            .Setup(c => c.GetBracketAsync(ProviderTournamentId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<ProviderMatchDto>());
+
+        // Act
+        await CreateService().SyncDeltaAsync();
+
+        // Assert
+        _mockStages.Verify(
+            s => s.InsertAsync(It.Is<CompetitionStage>(stage => stage.Kind == StageKinds.DoubleElim)),
+            Times.Once);
+        _mockWeekBuilder.Verify(
+            b => b.Build(
+                StageKinds.DoubleElim,
+                It.IsAny<IReadOnlyList<ProviderMatchDto>>(),
+                It.IsAny<IReadOnlyList<ProviderMatchDto>?>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConTorneoSinLlave_GuardaElKindRoundRobinYLoPasaAlPlanificador()
+    {
+        // Arrange
+        ArrangeState();
+        ArrangeCompetition();
+        _mockStages.Setup(s => s.GetBySeasonAsync(20)).ReturnsAsync(new List<CompetitionStage>());
+
+        _mockClassifier
+            .Setup(c => c.Classify(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<IReadOnlyList<ProviderMatchDto>>()))
+            .Returns(StageKinds.RoundRobin);
+        _mockWeekBuilder
+            .Setup(b => b.Build(It.IsAny<string>(), It.IsAny<IReadOnlyList<ProviderMatchDto>>(), It.IsAny<IReadOnlyList<ProviderMatchDto>?>()))
+            .Returns(new List<WeekPlan>());
+
+        var providerMatch = CreateMatch();
+        ArrangeDelta(providerMatch);
+        ArrangeSerieTournaments();
+        ArrangeTournamentMatches(providerMatch);
+
+        // Act
+        await CreateService().SyncDeltaAsync();
+
+        // Assert
+        _mockStages.Verify(
+            s => s.InsertAsync(It.Is<CompetitionStage>(stage => stage.Kind == StageKinds.RoundRobin)),
+            Times.Once);
+        _mockWeekBuilder.Verify(
+            b => b.Build(
+                StageKinds.RoundRobin,
+                It.IsAny<IReadOnlyList<ProviderMatchDto>>(),
+                It.IsAny<IReadOnlyList<ProviderMatchDto>?>()),
+            Times.Once);
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -1068,6 +1447,11 @@ public class ProviderSyncServiceTests
         _mockStages.Setup(s => s.GetBySeasonAsync(season.Id)).ReturnsAsync(new List<CompetitionStage> { stage });
         _mockWeeks.Setup(w => w.GetBySeasonAsync(season.Id)).ReturnsAsync(new List<Week> { week });
 
+        // La relectura por identificador devuelve la misma fila salvo que una prueba registre otra copia.
+        _freshSeasons[season.Id] = season;
+        _freshStages[stage.Id] = stage;
+        _freshWeeks[week.Id] = week;
+
         _week = week;
         return stage;
     }
@@ -1099,12 +1483,14 @@ public class ProviderSyncServiceTests
     }
 
     /// <summary>Temporada de la liga de pruebas, con serie de proveedor opcional y bandera de vigencia.</summary>
-    private static Season CreateSeason(
+    private Season CreateSeason(
         int id,
         long? providerSerieId,
         DateTime? startDate,
         DateTime? endDate,
-        bool isCurrent) => new()
+        bool isCurrent)
+    {
+        var season = new Season
         {
             Id = id,
             LeagueId = LeagueId,
@@ -1117,13 +1503,29 @@ public class ProviderSyncServiceTests
             Active = true
         };
 
-    private void ArrangeSerieTournaments()
+        _freshSeasons[id] = season;
+        return season;
+    }
+
+    /// <summary>Partidos ya guardados: alimentan la consulta por identificador y la relectura por id.</summary>
+    private void ArrangeExistingMatches(params DbMatch[] matches)
+    {
+        foreach (var match in matches)
+        {
+            _freshMatches[match.Id] = match;
+        }
+
+        _mockMatches.Setup(m => m.GetByEspnGameIdsAsync(It.IsAny<IEnumerable<string>>()))
+            .ReturnsAsync(matches.ToList());
+    }
+
+    private void ArrangeSerieTournaments(bool hasBracket = false)
     {
         _mockClient
             .Setup(c => c.GetSerieTournamentsAsync(ProviderSerieId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<ProviderTournamentDto>
             {
-                new(ProviderTournamentId, "Playoffs", ProviderSerieId, false, BaseDate, BaseDate.AddDays(20))
+                new(ProviderTournamentId, "Playoffs", ProviderSerieId, hasBracket, BaseDate, BaseDate.AddDays(20))
             });
     }
 

@@ -312,7 +312,7 @@ public class ProviderSyncService : IProviderSyncService
         stage.FirstMatchUtc = firstMatchUtc;
         stage.LastMatchUtc = lastMatchUtc;
 
-        await _unitOfWork.Stages.UpdateAsync(stage);
+        await UpdateStageAsync(stage);
 
         if (firstMatchChanged) await ReorderStagesAsync(seasonStages);
     }
@@ -330,7 +330,7 @@ public class ProviderSyncService : IProviderSyncService
             if (ordered[index].Order == expected) continue;
 
             ordered[index].Order = expected;
-            await _unitOfWork.Stages.UpdateAsync(ordered[index]);
+            await UpdateStageAsync(ordered[index]);
         }
     }
 
@@ -388,22 +388,40 @@ public class ProviderSyncService : IProviderSyncService
             .GroupBy(m => m.Id)
             .ToDictionary(g => g.Key, g => g.First());
 
+        // Los partidos que ya existen se leen antes de tocar las jornadas: la identidad de una jornada de
+        // fase regular es su etiqueta ("Semana N"), y una etiqueta nueva cuyos partidos ya cuelgan de otra
+        // jornada no debe crear una jornada vacía (un partido nunca se mueve de jornada).
+        var candidateIds = plans.SelectMany(p => p.MatchIds).Distinct().ToList();
+        var existingByGameId = new Dictionary<string, Match>(StringComparer.Ordinal);
+
+        if (candidateIds.Count > 0)
+        {
+            // Una sola consulta de partidos por etapa.
+            var existingMatches = await _unitOfWork.Matches.GetByEspnGameIdsAsync(candidateIds.Select(ToProviderGameId));
+            foreach (var existing in existingMatches)
+            {
+                existingByGameId[existing.EspnGameId] = existing;
+            }
+        }
+
         foreach (var plan in plans)
         {
             // Una jornada sin ningún partido jugable y con fecha no se crea ni se actualiza: quedaría
             // vacía en el calendario y bloquearía la publicación de su etapa.
-            var hasPlayableMatch = plan.MatchIds.Any(matchId =>
-                matchById.TryGetValue(matchId, out var plannedMatch)
-                && plannedMatch.Opponents.Count == 2
-                && plannedMatch.ScheduledAtUtc.HasValue);
+            var plannedMatches = SelectPlayableMatches(plan, matchById);
 
-            if (!hasPlayableMatch) continue;
+            if (plannedMatches.Count == 0) continue;
 
             var week = existingWeeks.FirstOrDefault(w =>
                 w.StageId == stage.Id && string.Equals(w.Label, plan.Label, StringComparison.Ordinal));
 
             if (week is null)
             {
+                // Una jornada nueva exige al menos un partido nuevo: si todos los partidos de la etiqueta
+                // ya existen (y siguen colgando de otra jornada), la jornada nacería vacía y la jornada
+                // reutilizada tomaría fechas de partidos que no contiene.
+                if (!plannedMatches.Any(m => !existingByGameId.ContainsKey(ToProviderGameId(m.Id)))) continue;
+
                 // WeekNumber se asigna una sola vez, al crear la jornada: máximo + 1, nunca se renumera
                 // (hay pronósticos colgando de la jornada).
                 var nextNumber = existingWeeks.Count > 0 ? existingWeeks.Max(w => w.WeekNumber) + 1 : 1;
@@ -416,8 +434,8 @@ public class ProviderSyncService : IProviderSyncService
                     Label = plan.Label,
                     StageId = stage.Id,
                     Status = DraftStatus,
-                    StartDate = plan.StartUtc,
-                    EndDate = plan.EndUtc,
+                    StartDate = plannedMatches.Min(m => m.ScheduledAtUtc!.Value),
+                    EndDate = plannedMatches.Max(m => m.ScheduledAtUtc!.Value),
                     Active = true,
                     Created = DateTime.UtcNow
                 };
@@ -426,27 +444,28 @@ public class ProviderSyncService : IProviderSyncService
                 existingWeeks.Add(week);
                 accumulator.WeeksCreated++;
             }
-            else if (week.StartDate != plan.StartUtc || week.EndDate != plan.EndUtc)
+            else
             {
-                week.StartDate = plan.StartUtc;
-                week.EndDate = plan.EndUtc;
-                await _unitOfWork.Weeks.UpdateAsync(week);
+                // Las fechas de una jornada existente salen de los partidos que realmente la componen
+                // (los que ya tenía y los nuevos del plan), no de `plan.StartUtc`/`plan.EndUtc`: con una
+                // etiqueta reciclada, el plan describe partidos que cuelgan de otra jornada.
+                var weekDates = ResolveWeekDates(week, plannedMatches, existingByGameId);
+
+                if (weekDates.Count > 0)
+                {
+                    var startDate = weekDates.Min();
+                    var endDate = weekDates.Max();
+
+                    if (week.StartDate != startDate || week.EndDate != endDate)
+                    {
+                        week.StartDate = startDate;
+                        week.EndDate = endDate;
+                        await UpdateWeekAsync(week);
+                    }
+                }
             }
 
             planWeeks.Add((plan, week));
-        }
-
-        var candidateIds = planWeeks.SelectMany(p => p.Plan.MatchIds).Distinct().ToList();
-        var existingByGameId = new Dictionary<string, Match>(StringComparer.Ordinal);
-
-        if (candidateIds.Count > 0)
-        {
-            // Una sola consulta de partidos por etapa.
-            var existingMatches = await _unitOfWork.Matches.GetByEspnGameIdsAsync(candidateIds.Select(ToProviderGameId));
-            foreach (var existing in existingMatches)
-            {
-                existingByGameId[existing.EspnGameId] = existing;
-            }
         }
 
         var now = DateTime.UtcNow;
@@ -469,15 +488,8 @@ public class ProviderSyncService : IProviderSyncService
         // El estado de la jornada no se toca: lo gestiona el proceso de publicación.
         foreach (var (plan, week) in planWeeks)
         {
-            var gameDates = week.Matches
-                .Where(m => m.Active)
-                .Select(m => existingByGameId.TryGetValue(m.EspnGameId, out var loaded) ? loaded.DateUtc : m.DateUtc)
-                .ToList();
-
-            gameDates.AddRange(plan.MatchIds
-                .Select(id => matchById.TryGetValue(id, out var providerMatch) ? providerMatch : null)
-                .Where(m => m is not null && m.Opponents.Count == 2 && m.ScheduledAtUtc.HasValue)
-                .Select(m => m!.ScheduledAtUtc!.Value));
+            var plannedMatches = SelectPlayableMatches(plan, matchById);
+            var gameDates = ResolveWeekDates(week, plannedMatches, existingByGameId);
 
             if (gameDates.Count == 0) continue;
 
@@ -485,7 +497,7 @@ public class ProviderSyncService : IProviderSyncService
             if (week.FirstGameUtc == firstGameUtc) continue;
 
             week.FirstGameUtc = firstGameUtc;
-            await _unitOfWork.Weeks.UpdateAsync(week);
+            await UpdateWeekAsync(week);
         }
     }
 
@@ -565,7 +577,14 @@ public class ProviderSyncService : IProviderSyncService
         existing.WinnerAbbr = winnerAbbr;
         existing.Active = true;
         existing.LastSyncUtc = now;
-        await _unitOfWork.Matches.UpdateAsync(existing);
+
+        var updated = await UpdateMatchAsync(existing);
+        if (updated is not null)
+        {
+            // Las fechas de la jornada se calculan después con la fila fresca, no con la copia del ciclo.
+            existingByGameId[gameId] = updated;
+        }
+
         accumulator.MatchesUpdated++;
     }
 
@@ -802,7 +821,7 @@ public class ProviderSyncService : IProviderSyncService
             if (season.IsCurrent == shouldBeCurrent) continue;
 
             season.IsCurrent = shouldBeCurrent;
-            await _unitOfWork.Seasons.UpdateAsync(season);
+            await UpdateSeasonAsync(season);
         }
     }
 
@@ -872,6 +891,140 @@ public class ProviderSyncService : IProviderSyncService
         var weeks = (await _unitOfWork.Weeks.GetBySeasonAsync(season.Id)).ToList();
         accumulator.WeeksBySeason[season.Id] = weeks;
         return weeks;
+    }
+
+    /// <summary>
+    /// Partidos del plan que pueden persistirse: los dos equipos confirmados y con fecha en el
+    /// proveedor. Los demás no generan partido ni jornada.
+    /// </summary>
+    private static List<ProviderMatchDto> SelectPlayableMatches(
+        WeekPlan plan, IReadOnlyDictionary<long, ProviderMatchDto> matchById) =>
+        plan.MatchIds
+            .Select(matchId => matchById.TryGetValue(matchId, out var plannedMatch) ? plannedMatch : null)
+            .Where(plannedMatch => plannedMatch is not null
+                && plannedMatch.Opponents.Count == 2
+                && plannedMatch.ScheduledAtUtc.HasValue)
+            .Select(plannedMatch => plannedMatch!)
+            .ToList();
+
+    /// <summary>
+    /// Fechas de los partidos que realmente pertenecen a la jornada: los que ya tienen su
+    /// <see cref="Match.WeekId"/> y los del plan que se van a insertar en ella. Un partido del plan que
+    /// ya existe se queda en su jornada (nunca se mueve), así que solo cuenta si ya era de esta.
+    /// </summary>
+    private static List<DateTime> ResolveWeekDates(
+        Week week,
+        IReadOnlyCollection<ProviderMatchDto> plannedMatches,
+        IReadOnlyDictionary<string, Match> existingByGameId)
+    {
+        var dates = new List<DateTime>();
+        var plannedGameIds = plannedMatches
+            .Select(planned => ToProviderGameId(planned.Id))
+            .ToHashSet(StringComparer.Ordinal);
+
+        foreach (var match in week.Matches)
+        {
+            if (!match.Active) continue;
+
+            // Su fecha vigente es la del plan, que se aplica justo después.
+            if (plannedGameIds.Contains(match.EspnGameId)) continue;
+
+            if (existingByGameId.TryGetValue(match.EspnGameId, out var loaded))
+            {
+                if (loaded.WeekId != week.Id) continue;
+                dates.Add(loaded.DateUtc);
+                continue;
+            }
+
+            dates.Add(match.DateUtc);
+        }
+
+        foreach (var planned in plannedMatches)
+        {
+            var gameId = ToProviderGameId(planned.Id);
+
+            if (existingByGameId.TryGetValue(gameId, out var existing) && existing.WeekId != week.Id) continue;
+
+            dates.Add(planned.ScheduledAtUtc!.Value);
+        }
+
+        return dates;
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════════
+    // ESCRITURA SOBRE LA FILA FRESCA
+    // ═══════════════════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// Copia solo los campos que gestiona el sincronizador sobre la fila fresca de la jornada.
+    /// <c>GenericRepository.UpdateAsync</c> copia todos los valores de la entidad, así que escribir la
+    /// copia leída al inicio del ciclo devolvería <see cref="Week.Status"/>, <c>PublishedAt</c>,
+    /// <c>LockedAt</c> y <c>ScoredAt</c> a valores viejos (una jornada bloqueada volvería a DRAFT).
+    /// Si la fila ya no existe, se omite la escritura.
+    /// </summary>
+    private async Task UpdateWeekAsync(Week stale)
+    {
+        var fresh = await _unitOfWork.Weeks.GetAsync(stale.Id);
+        if (fresh is null) return;
+
+        fresh.StartDate = stale.StartDate;
+        fresh.EndDate = stale.EndDate;
+        fresh.FirstGameUtc = stale.FirstGameUtc;
+
+        await _unitOfWork.Weeks.UpdateAsync(fresh);
+    }
+
+    /// <summary>
+    /// Copia solo <see cref="Season.IsCurrent"/> sobre la fila fresca: la finalización de la temporada
+    /// (<c>IsFinished</c>, <c>FinishedAtUtc</c>) la decide el administrador y no debe revertirse.
+    /// </summary>
+    private async Task UpdateSeasonAsync(Season stale)
+    {
+        var fresh = await _unitOfWork.Seasons.GetAsync(stale.Id);
+        if (fresh is null) return;
+
+        fresh.IsCurrent = stale.IsCurrent;
+
+        await _unitOfWork.Seasons.UpdateAsync(fresh);
+    }
+
+    /// <summary>
+    /// Copia solo los campos de marcador y estado del partido sobre la fila fresca (<c>IsUpset</c>,
+    /// <c>Broadcasters</c>, <c>Venue</c> y los pronósticos no se tocan). Devuelve la entidad realmente
+    /// actualizada para que el ciclo siga calculando con fechas frescas; <c>null</c> si la fila ya no existe.
+    /// </summary>
+    private async Task<Match?> UpdateMatchAsync(Match stale)
+    {
+        var fresh = await _unitOfWork.Matches.GetAsync(stale.Id);
+        if (fresh is null) return null;
+
+        fresh.Active = stale.Active;
+        fresh.DateUtc = stale.DateUtc;
+        fresh.StatusState = stale.StatusState;
+        fresh.HomeScore = stale.HomeScore;
+        fresh.AwayScore = stale.AwayScore;
+        fresh.BestOf = stale.BestOf;
+        fresh.WinnerAbbr = stale.WinnerAbbr;
+        fresh.LastSyncUtc = stale.LastSyncUtc;
+
+        await _unitOfWork.Matches.UpdateAsync(fresh);
+        return fresh;
+    }
+
+    /// <summary>
+    /// Copia solo <see cref="CompetitionStage.Order"/>, <c>FirstMatchUtc</c> y <c>LastMatchUtc</c> sobre
+    /// la fila fresca de la etapa.
+    /// </summary>
+    private async Task UpdateStageAsync(CompetitionStage stale)
+    {
+        var fresh = await _unitOfWork.Stages.GetAsync(stale.Id);
+        if (fresh is null) return;
+
+        fresh.Order = stale.Order;
+        fresh.FirstMatchUtc = stale.FirstMatchUtc;
+        fresh.LastMatchUtc = stale.LastMatchUtc;
+
+        await _unitOfWork.Stages.UpdateAsync(fresh);
     }
 
     /// <summary>El corte nunca retrocede: si el delta trae partidos viejos se conserva el valor anterior.</summary>
