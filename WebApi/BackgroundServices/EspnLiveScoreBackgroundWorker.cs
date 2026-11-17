@@ -170,6 +170,16 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
         {
             // Las jornadas de Liguilla/Playoffs no se procesan para quinielas de temporada regular (SPEC-020)
             var seasonLeague = await unitOfWork.Leagues.GetAsync(season.LeagueId);
+
+            // Las ligas de otro proveedor (por ejemplo, PandaScore) no se sondean ni se califican desde ESPN (SPEC-028).
+            // Una liga nula se procesa igual que antes; solo se omite cuando el proveedor es explícitamente distinto.
+            if (seasonLeague != null && !string.Equals(seasonLeague.Provider, "ESPN", StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogInformation("[EspnLiveWorker] Temporada '{0}' omitida: la liga usa el proveedor {1}, no ESPN.",
+                    season.Name, seasonLeague.Provider);
+                continue;
+            }
+
             var seasonWeeks = (await unitOfWork.Weeks.GetBySeasonIdAsync(season.Id))
                 .Where(w => w.Active)
                 .OrderBy(w => w.WeekNumber)

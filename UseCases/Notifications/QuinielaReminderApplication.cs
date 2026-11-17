@@ -103,7 +103,17 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
                 if (dayOfWeek == DayOfWeek.Monday && timeOfDay >= new TimeSpan(12, 0, 0))
                 {
                     totalNotificationsSent += await ProcessMondayOpeningAsync(quiniela, weeks, todayDateStr, nowUtc, ct);
-                    totalNotificationsSent += await ProcessMondayLiguillaAnnouncementAsync(quiniela, seasonId, weeks, todayDateStr, nowUtc, ct);
+
+                    // El anuncio de Liguilla solo aplica a ligas con jornadas numeradas por ESPN: las ligas de
+                    // otro proveedor (por ejemplo, PandaScore) no tienen un tope fijo de jornadas regulares y
+                    // anunciarían "Llegó la Liguilla" por error (SPEC-028). Una liga nula conserva el aviso.
+                    var seasonLeague = seasonsDict.TryGetValue(seasonId, out var seasonEntity)
+                        ? await _unitOfWork.Leagues.GetAsync(seasonEntity.LeagueId)
+                        : null;
+                    if (seasonLeague == null || string.Equals(seasonLeague.Provider, "ESPN", StringComparison.OrdinalIgnoreCase))
+                    {
+                        totalNotificationsSent += await ProcessMondayLiguillaAnnouncementAsync(quiniela, seasonId, weeks, todayDateStr, nowUtc, ct);
+                    }
                 }
 
                 // -----------------------------------------------------------------------------------
@@ -201,6 +211,8 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
         var league = await _unitOfWork.Leagues.GetAsync(quiniela.LeagueId.Value);
         if (league is null) return 0;
 
+        if (!string.Equals(league.Provider, "ESPN", StringComparison.OrdinalIgnoreCase)) return 0;
+
         if (string.IsNullOrWhiteSpace(league.KnockoutFormatCode))
         {
             _logger.LogWarning("[QuinielaReminder] La liga {0} de la quiniela '{1}' no tiene KnockoutFormatCode: no se anuncia Pick'em.",
@@ -211,7 +223,8 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
         var announcement = BuildAnnouncementCopy(league.KnockoutFormatCode, quiniela.Name);
         if (announcement is null) return 0;
 
-        // Solo aplica si todas las jornadas regulares (<= WeeksCount de la liga) ya están SCORED
+        // Solo aplica si todas las jornadas regulares (<= WeeksCount de la liga) ya están SCORED.
+        // El llamador ya garantiza que la liga de la temporada es de proveedor ESPN (SPEC-028).
         var regularWeeks = weeks.Where(w => w.WeekNumber <= league.WeeksCount).ToList();
         bool isRegularSeasonFinished = regularWeeks.Count > 0 && regularWeeks.All(w => string.Equals(w.Status, "SCORED", StringComparison.OrdinalIgnoreCase));
         if (!isRegularSeasonFinished) return 0;

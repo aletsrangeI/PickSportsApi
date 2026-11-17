@@ -1,12 +1,16 @@
 using System.Reflection;
 using Common.Security;
+using Interface.Providers;
 using Interface.Security;
 using Interface.UseCases;
 using Interface.UseCases.Knockout;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using UseCases.Auth;
 using UseCases.Catalogos;
 using UseCases.ContenidoCatalogos;
+using UseCases.Esports;
 using UseCases.FormFields;
 using UseCases.Picks;
 using UseCases.Quinielas;
@@ -75,6 +79,23 @@ public static class ConfigureServices
         services.AddScoped<IGamificationApplication, UseCases.Gamification.GamificationApplication>();
         services.AddScoped<IDuelApplication, UseCases.Duels.DuelApplication>();
 
+        // SPEC-028: proveedor PandaScore (esports de League of Legends).
+        // Las opciones se arman a mano porque esta capa no recibe IConfiguration.
+        services.AddOptions();
+        services.AddSingleton(sp => BuildPandaScoreOptions(sp.GetService<IConfiguration>()));
+        services.AddSingleton<IOptions<PandaScoreOptions>>(sp => Options.Create(sp.GetRequiredService<PandaScoreOptions>()));
+        services.AddHttpClient<IEsportsProviderClient, PandaScoreClient>((sp, client) =>
+            client.BaseAddress = ResolvePandaScoreBaseAddress(sp.GetRequiredService<PandaScoreOptions>()));
+
+        // Funciones puras de LoL (etapas, jornadas, llave y estados): sin estado, se comparten.
+        services.AddSingleton<ILolStageClassifier, LolStageClassifier>();
+        services.AddSingleton<ILolWeekBuilder, LolWeekBuilder>();
+        services.AddSingleton<IBracketGraphBuilder, BracketGraphBuilder>();
+        services.AddSingleton<IProviderStatusMapper, ProviderStatusMapper>();
+
+        // Sincronización scoped, igual que IEspnSyncService.
+        services.AddScoped<IProviderSyncService, ProviderSyncService>();
+
         // Validators
         services.AddTransient<RegisterRequestDtoValidator>();
         services.AddTransient<LoginRequestDtoValidator>();
@@ -89,5 +110,39 @@ public static class ConfigureServices
         services.AddTransient<Validator.Notifications.PushSubscriptionRequestValidator>();
 
         return services;
+    }
+
+    /// <summary>
+    /// Arma las opciones de PandaScore desde la sección <c>PandaScore</c> sin depender del binder de
+    /// configuración. En local el token cae a la variable de entorno <c>PANDASCORE_TOKEN</c> (plan.md §6).
+    /// </summary>
+    private static PandaScoreOptions BuildPandaScoreOptions(IConfiguration? configuration)
+    {
+        var section = configuration?.GetSection(PandaScoreOptions.SectionName);
+        var token = section?["Token"];
+        var effectiveToken = string.IsNullOrWhiteSpace(token)
+            ? Environment.GetEnvironmentVariable("PANDASCORE_TOKEN")
+            : token;
+
+        var options = new PandaScoreOptions
+        {
+            Enabled = bool.TryParse(section?["Enabled"], out var enabled) && enabled,
+            Token = effectiveToken ?? string.Empty
+        };
+
+        var baseUrl = section?["BaseUrl"];
+        if (!string.IsNullOrWhiteSpace(baseUrl)) options.BaseUrl = baseUrl;
+
+        if (int.TryParse(section?["PerPage"], out var perPage) && perPage > 0) options.PerPage = perPage;
+
+        return options;
+    }
+
+    /// <summary>Base del cliente HTTP de PandaScore, tomada de las propias opciones.</summary>
+    private static Uri ResolvePandaScoreBaseAddress(PandaScoreOptions options)
+    {
+        return Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out var baseAddress)
+            ? baseAddress
+            : new Uri("https://api.pandascore.co");
     }
 }

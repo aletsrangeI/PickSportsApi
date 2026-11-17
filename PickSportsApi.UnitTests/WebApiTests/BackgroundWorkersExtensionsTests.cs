@@ -24,35 +24,40 @@ public class BackgroundWorkersExtensionsTests
         services.Any(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(T));
 
     [Fact]
-    public void AddBackgroundWorkers_KeysAbsent_RegistersBothWorkers()
+    public void AddBackgroundWorkers_KeysAbsent_RegistersAllWorkers()
     {
         // Producción no define las claves: conserva el comportamiento anterior.
         var services = Register();
 
         Assert.True(HasWorker<EspnLiveScoreBackgroundWorker>(services));
         Assert.True(HasWorker<QuinielaReminderBackgroundWorker>(services));
+        Assert.True(HasWorker<ProviderSyncBackgroundWorker>(services));
     }
 
     [Fact]
-    public void AddBackgroundWorkers_BothTrue_RegistersBothWorkers()
+    public void AddBackgroundWorkers_AllTrue_RegistersAllWorkers()
     {
         var services = Register(
             (BackgroundWorkersExtensions.EspnLiveScoreKey, "true"),
-            (BackgroundWorkersExtensions.QuinielaReminderKey, "true"));
+            (BackgroundWorkersExtensions.QuinielaReminderKey, "true"),
+            (BackgroundWorkersExtensions.ProviderSyncKey, "true"));
 
         Assert.True(HasWorker<EspnLiveScoreBackgroundWorker>(services));
         Assert.True(HasWorker<QuinielaReminderBackgroundWorker>(services));
+        Assert.True(HasWorker<ProviderSyncBackgroundWorker>(services));
     }
 
     [Fact]
-    public void AddBackgroundWorkers_BothFalse_RegistersNoWorker()
+    public void AddBackgroundWorkers_AllFalse_RegistersNoWorker()
     {
         var services = Register(
             (BackgroundWorkersExtensions.EspnLiveScoreKey, "false"),
-            (BackgroundWorkersExtensions.QuinielaReminderKey, "false"));
+            (BackgroundWorkersExtensions.QuinielaReminderKey, "false"),
+            (BackgroundWorkersExtensions.ProviderSyncKey, "false"));
 
         Assert.False(HasWorker<EspnLiveScoreBackgroundWorker>(services));
         Assert.False(HasWorker<QuinielaReminderBackgroundWorker>(services));
+        Assert.False(HasWorker<ProviderSyncBackgroundWorker>(services));
         Assert.DoesNotContain(services, d => d.ServiceType == typeof(IHostedService));
     }
 
@@ -61,19 +66,44 @@ public class BackgroundWorkersExtensionsTests
     {
         var services = Register(
             (BackgroundWorkersExtensions.EspnLiveScoreKey, "true"),
-            (BackgroundWorkersExtensions.QuinielaReminderKey, "false"));
+            (BackgroundWorkersExtensions.QuinielaReminderKey, "false"),
+            (BackgroundWorkersExtensions.ProviderSyncKey, "false"));
 
         Assert.True(HasWorker<EspnLiveScoreBackgroundWorker>(services));
         Assert.False(HasWorker<QuinielaReminderBackgroundWorker>(services));
+        Assert.False(HasWorker<ProviderSyncBackgroundWorker>(services));
     }
 
     [Fact]
-    public void AddBackgroundWorkers_OnlyOneKeyDisabled_KeepsTheOtherOnByDefault()
+    public void AddBackgroundWorkers_OnlyOneKeyDisabled_KeepsTheOthersOnByDefault()
     {
         var services = Register((BackgroundWorkersExtensions.QuinielaReminderKey, "false"));
 
         Assert.True(HasWorker<EspnLiveScoreBackgroundWorker>(services));
         Assert.False(HasWorker<QuinielaReminderBackgroundWorker>(services));
+        Assert.True(HasWorker<ProviderSyncBackgroundWorker>(services));
+    }
+
+    [Fact]
+    public void AddBackgroundWorkers_ProviderSyncKeyAbsent_RegistersProviderSyncWorker()
+    {
+        var services = Register(
+            (BackgroundWorkersExtensions.EspnLiveScoreKey, "false"),
+            (BackgroundWorkersExtensions.QuinielaReminderKey, "false"));
+
+        Assert.False(HasWorker<EspnLiveScoreBackgroundWorker>(services));
+        Assert.False(HasWorker<QuinielaReminderBackgroundWorker>(services));
+        Assert.True(HasWorker<ProviderSyncBackgroundWorker>(services));
+    }
+
+    [Fact]
+    public void AddBackgroundWorkers_ProviderSyncFalse_DoesNotRegisterProviderSyncAndKeepsOtherTwo()
+    {
+        var services = Register((BackgroundWorkersExtensions.ProviderSyncKey, "false"));
+
+        Assert.True(HasWorker<EspnLiveScoreBackgroundWorker>(services));
+        Assert.True(HasWorker<QuinielaReminderBackgroundWorker>(services));
+        Assert.False(HasWorker<ProviderSyncBackgroundWorker>(services));
     }
 
     [Theory]
@@ -87,7 +117,8 @@ public class BackgroundWorkersExtensionsTests
         var services = Register((BackgroundWorkersExtensions.EspnLiveScoreKey, value));
 
         Assert.False(HasWorker<EspnLiveScoreBackgroundWorker>(services));
-        Assert.True(HasWorker<QuinielaReminderBackgroundWorker>(services)); // la otra clave sigue ausente = encendida
+        Assert.True(HasWorker<QuinielaReminderBackgroundWorker>(services)); // las otras claves siguen ausentes = encendidas
+        Assert.True(HasWorker<ProviderSyncBackgroundWorker>(services));
     }
 
     [Theory]

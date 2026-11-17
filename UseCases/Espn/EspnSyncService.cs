@@ -62,6 +62,17 @@ public class EspnSyncService : IEspnSyncService
         return (sport, leagueCode);
     }
 
+    /// <summary>
+    /// Indica si la liga se sincroniza con ESPN. Las ligas de proveedor (por ejemplo, PandaScore)
+    /// no se sincronizan aquí: no se llama a HTTP ni se escribe nada para ellas (SPEC-028).
+    /// </summary>
+    private static bool IsEspnLeague(League league) =>
+        string.IsNullOrWhiteSpace(league.Provider) ||
+        string.Equals(league.Provider, "ESPN", StringComparison.OrdinalIgnoreCase);
+
+    private static SyncResult ProviderNotEspn() =>
+        new(false, 0, 0, 0, "ERROR", "La liga no usa ESPN como proveedor");
+
     // ═══════════════════════════════════════════════════════════════════════════
     // SYNC FULL SEASON   L1 → L2 → L3
     // ═══════════════════════════════════════════════════════════════════════════
@@ -75,6 +86,13 @@ public class EspnSyncService : IEspnSyncService
         var league = await _unitOfWork.Leagues.GetAsync(season.LeagueId);
         if (league == null)
             return new SyncResult(false, 0, 0, 0, "ERROR", "Liga no encontrada.");
+
+        // SPEC-028: una liga de otro proveedor no se sincroniza con ESPN.
+        if (!IsEspnLeague(league))
+        {
+            _logger.LogWarning("[ESPN] Temporada '{0}' omitida: la liga no usa ESPN como proveedor.", season.Name);
+            return ProviderNotEspn();
+        }
 
         // ── L1: ESPN Calendar endpoint ────────────────────────────────────────
         var (l1Weeks, l1Error) = await TryCalendarEndpointAsync(season, league, ct);
@@ -128,6 +146,13 @@ public class EspnSyncService : IEspnSyncService
         if (season == null || league == null)
             return new SyncResult(false, 0, 0, 0, "ERROR", "Temporada o liga no encontrada.");
 
+        // SPEC-028: una liga de otro proveedor no se sincroniza con ESPN.
+        if (!IsEspnLeague(league))
+        {
+            _logger.LogWarning("[ESPN] Jornada {0} omitida: la liga no usa ESPN como proveedor.", week.WeekNumber);
+            return ProviderNotEspn();
+        }
+
         var (sport, leagueCode) = ResolveEspnPath(league);
         var games = await FetchGamesForWeekAsync(week, sport, leagueCode, ct);
 
@@ -154,6 +179,13 @@ public class EspnSyncService : IEspnSyncService
         var league = season != null ? await _unitOfWork.Leagues.GetAsync(season.LeagueId) : null;
         if (season == null || league == null)
             return new SyncResult(false, 0, 0, 0, "ERROR", "Temporada o liga no encontrada.");
+
+        // SPEC-028: una liga de otro proveedor no se sincroniza con ESPN.
+        if (!IsEspnLeague(league))
+        {
+            _logger.LogWarning("[ESPN Manual] Jornada {0} omitida: la liga no usa ESPN como proveedor.", week.WeekNumber);
+            return ProviderNotEspn();
+        }
 
         try
         {

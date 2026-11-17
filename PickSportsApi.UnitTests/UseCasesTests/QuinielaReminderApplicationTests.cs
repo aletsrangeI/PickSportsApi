@@ -712,4 +712,66 @@ public class QuinielaReminderApplicationTests
         _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()), Times.Never);
         _mockLogs.Verify(l => l.InsertAsync(It.IsAny<PushNotificationLog>()), Times.Never);
     }
+
+    [Fact]
+    public async Task ProcessDailyReminders_OnMondayConLigaPandaScore_NoAnunciaLiguillaPeroConservaElAvisoDeJornada()
+    {
+        // ARRANGE: Lunes a las 13:00 CST (19:00 UTC). La liga de LoL no tiene tope fijo de jornadas
+        // regulares: las 29 primeras están SCORED y la 30 está abierta. Con el tope fijo de 17 se
+        // anunciaría "Llegó la Liguilla" por error (SPEC-028).
+        var mondayUtc = new DateTime(2026, 9, 28, 19, 0, 0, DateTimeKind.Utc);
+
+        var quiniela = new Quiniela { Id = 1, LeagueId = 10, Name = "Quiniela LCK", Active = true };
+        var season = new Season { Id = 5, LeagueId = 10, Active = true, Name = "LCK 2026" };
+        var league = new League
+        {
+            Id = 10,
+            Code = "lck",
+            Name = "LCK",
+            Provider = "PANDASCORE",
+            EspnApiPath = string.Empty,
+            WeeksCount = 17
+        };
+
+        var weeks = Enumerable.Range(1, 30).Select(i => new Week
+        {
+            Id = 100 + i,
+            SeasonId = 5,
+            WeekNumber = i,
+            Status = i == 30 ? "PUBLISHED" : "SCORED",
+            Active = true
+        }).ToList();
+
+        _mockQuinielas.Setup(q => q.GetAllAsync()).ReturnsAsync(new List<Quiniela> { quiniela });
+        _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season> { season });
+        _mockLeagues.Setup(l => l.GetAsync(10)).ReturnsAsync(league);
+        _mockWeeks.Setup(w => w.GetBySeasonIdAsync(5)).ReturnsAsync(weeks);
+        _mockMatches.Setup(m => m.GetByWeekIdAsync(130)).ReturnsAsync(new List<DbMatch>());
+
+        _mockLogs.Setup(l => l.HasWeekOpenedBeenSentAsync(130, 1, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        _mockWebPush.Setup(w => w.SendNotificationToQuinielaAsync(1, It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(1);
+
+        var service = CreateService();
+
+        // ACT
+        var count = await service.ProcessDailyRemindersAsync(mondayUtc);
+
+        // ASSERT: se conserva el aviso normal de jornada (J30), pero nunca el de Liguilla
+        Assert.Equal(1, count);
+        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
+            1,
+            It.Is<PushNotificationPayload>(p => p.Title.Contains("Jornada 30")),
+            It.IsAny<CancellationToken>()),
+            Times.Once);
+        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
+            1,
+            It.Is<PushNotificationPayload>(p => p.Url == "/liguilla"),
+            It.IsAny<CancellationToken>()),
+            Times.Never);
+        _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log => log.NotificationType == "LIGUILLA_ANNOUNCED")), Times.Never);
+        _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log =>
+            log.NotificationType == "WEEK_OPENED" && log.WeekId == 130)), Times.Once);
+    }
 }

@@ -115,8 +115,12 @@ public class SeasonsController : ControllerBase
         var league = season != null ? await _unitOfWork.Leagues.GetAsync(season.LeagueId) : null;
         var maxWeeks = league?.WeeksCount ?? 17;
 
+        // Solo las ligas de ESPN tienen un número fijo de jornadas regulares: para cualquier otro proveedor
+        // (por ejemplo, PandaScore) no se recorta el calendario (SPEC-028). Una liga nula conserva el recorte.
+        var recortarJornadas = league == null || string.Equals(league.Provider, "ESPN", StringComparison.OrdinalIgnoreCase);
+
         var weeks = (await _unitOfWork.Weeks.GetBySeasonIdAsync(id))
-            .Where(w => w.Active && w.WeekNumber <= maxWeeks)
+            .Where(w => w.Active && (!recortarJornadas || w.WeekNumber <= maxWeeks))
             .OrderBy(w => w.WeekNumber)
             .ToList();
 

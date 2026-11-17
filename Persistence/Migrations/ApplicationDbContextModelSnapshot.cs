@@ -67,6 +67,67 @@ namespace Persistence.Migrations
                     b.ToTable("Catalogos");
                 });
 
+            modelBuilder.Entity("Domain.Entities.CompetitionStage", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime>("Created")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("FirstMatchUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<bool>("HasBracket")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTime?>("LastMatchUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime?>("LastModified")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("LastModifiedBy")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<int>("Order")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("ProviderTournamentId")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("SeasonId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SeasonId", "ProviderTournamentId")
+                        .IsUnique();
+
+                    b.ToTable("CompetitionStages", (string)null);
+                });
+
             modelBuilder.Entity("Domain.Entities.ContenidoCatalogo", b =>
                 {
                     b.Property<int>("Id")
@@ -675,6 +736,16 @@ namespace Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("ESPN");
+
+                    b.Property<long?>("ProviderLeagueId")
+                        .HasColumnType("bigint");
+
                     b.Property<int>("SportId")
                         .HasColumnType("integer");
 
@@ -701,6 +772,10 @@ namespace Persistence.Migrations
                         .IsUnique();
 
                     b.HasIndex("SportId");
+
+                    b.HasIndex("Provider", "ProviderLeagueId")
+                        .IsUnique()
+                        .HasFilter("\"ProviderLeagueId\" IS NOT NULL");
 
                     b.ToTable("Leagues", (string)null);
                 });
@@ -937,6 +1012,11 @@ namespace Persistence.Migrations
                     b.Property<int>("AwayTeamId")
                         .HasColumnType("integer");
 
+                    b.Property<int>("BestOf")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1);
+
                     b.Property<string>("Broadcasters")
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
@@ -1149,6 +1229,54 @@ namespace Persistence.Migrations
                     b.HasIndex("QuinielaId", "WeekId");
 
                     b.ToTable("PickAuditLogs", (string)null);
+                });
+
+            modelBuilder.Entity("Domain.Entities.ProviderSyncState", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime>("Created")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTime?>("LastModified")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("LastModifiedBy")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("LastModifiedCutoffUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<DateTime?>("LastRunUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Provider")
+                        .IsUnique();
+
+                    b.ToTable("ProviderSyncStates", (string)null);
                 });
 
             modelBuilder.Entity("Domain.Entities.PushNotificationLog", b =>
@@ -1713,6 +1841,9 @@ namespace Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<long?>("ProviderSerieId")
+                        .HasColumnType("bigint");
+
                     b.Property<int>("SeasonType")
                         .HasColumnType("integer");
 
@@ -1724,8 +1855,13 @@ namespace Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("LeagueId", "ProviderSerieId")
+                        .IsUnique()
+                        .HasFilter("\"ProviderSerieId\" IS NOT NULL");
+
                     b.HasIndex("LeagueId", "Year", "SeasonType")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("\"ProviderSerieId\" IS NULL");
 
                     b.ToTable("Seasons", (string)null);
                 });
@@ -2225,6 +2361,10 @@ namespace Persistence.Migrations
                     b.Property<DateTime?>("FirstGameUtc")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<string>("Label")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
                     b.Property<DateTime?>("LastModified")
                         .HasColumnType("timestamp without time zone");
 
@@ -2249,6 +2389,9 @@ namespace Persistence.Migrations
                     b.Property<int>("SeasonId")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("StageId")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime>("StartDate")
                         .HasColumnType("timestamp without time zone");
 
@@ -2263,6 +2406,10 @@ namespace Persistence.Migrations
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("StageId");
+
+                    b.HasIndex("SeasonId", "StageId");
 
                     b.HasIndex("SeasonId", "WeekNumber")
                         .IsUnique();
@@ -2398,6 +2545,17 @@ namespace Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("WeeklyBulletins", (string)null);
+                });
+
+            modelBuilder.Entity("Domain.Entities.CompetitionStage", b =>
+                {
+                    b.HasOne("Domain.Entities.Season", "Season")
+                        .WithMany()
+                        .HasForeignKey("SeasonId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Season");
                 });
 
             modelBuilder.Entity("Domain.Entities.ContenidoCatalogo", b =>
@@ -2954,7 +3112,14 @@ namespace Persistence.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("Domain.Entities.CompetitionStage", "Stage")
+                        .WithMany("Weeks")
+                        .HasForeignKey("StageId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("Season");
+
+                    b.Navigation("Stage");
                 });
 
             modelBuilder.Entity("Domain.Entities.WeeklyAward", b =>
@@ -3006,6 +3171,11 @@ namespace Persistence.Migrations
             modelBuilder.Entity("Domain.Entities.Catalogo", b =>
                 {
                     b.Navigation("Contenidos");
+                });
+
+            modelBuilder.Entity("Domain.Entities.CompetitionStage", b =>
+                {
+                    b.Navigation("Weeks");
                 });
 
             modelBuilder.Entity("Domain.Entities.EventGroup", b =>

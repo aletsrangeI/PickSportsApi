@@ -37,6 +37,8 @@ public class UnitOfWork : IUnitOfWork
         Achievements = new AchievementRepository(_dbContext);
         Duels = new DuelRepository(_dbContext);
         UserSessions = new UserSessionRepository(_dbContext);
+        Stages = new CompetitionStageRepository(_dbContext);
+        ProviderSyncStates = new ProviderSyncStateRepository(_dbContext);
     }
 
     public IUserRepository Users { get; }
@@ -61,6 +63,8 @@ public class UnitOfWork : IUnitOfWork
     public ISeasonWrappedSnapshotRepository SeasonWrappedSnapshots { get; }
     public IAchievementRepository Achievements { get; }
     public IDuelRepository Duels { get; }
+    public ICompetitionStageRepository Stages { get; }
+    public IProviderSyncStateRepository ProviderSyncStates { get; }
     public ICatalogoRepository Catalogos { get; }
     public IContenidoCatalogoRepository ContenidoCatalogos { get; }
     public IFormFieldRepository FormFields { get; }

@@ -32,4 +32,12 @@ public class LeagueRepository : GenericRepository<League>, ILeagueRepository
             .ThenBy(l => l.Name)
             .ToListAsync();
     }
+
+    public async Task<League?> GetByProviderLeagueIdAsync(long providerLeagueId)
+    {
+        return await _dbSet.AsNoTracking()
+            .FirstOrDefaultAsync(l => l.Active
+                && l.Provider == "PANDASCORE"
+                && l.ProviderLeagueId == providerLeagueId);
+    }
 }

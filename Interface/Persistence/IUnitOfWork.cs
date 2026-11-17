@@ -24,6 +24,8 @@ public interface IUnitOfWork : IDisposable
     ISeasonWrappedSnapshotRepository SeasonWrappedSnapshots { get; }
     IAchievementRepository Achievements { get; }
     IDuelRepository Duels { get; }
+    ICompetitionStageRepository Stages { get; }
+    IProviderSyncStateRepository ProviderSyncStates { get; }
 
     // Dynamic Form Repositories
     ICatalogoRepository Catalogos { get; }

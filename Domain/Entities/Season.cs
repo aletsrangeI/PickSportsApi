@@ -16,6 +16,8 @@ public class Season : BaseAuditableEntity
     public DateTime? StartDate { get; set; }
     /// <summary>Fecha de fin de la temporada (último partido). Requerida para fallback L2.</summary>
     public DateTime? EndDate { get; set; }
+    /// <summary>Identificador de la serie en el proveedor externo, cuando aplica.</summary>
+    public long? ProviderSerieId { get; set; }
 
     public League League { get; set; } = null!;
     public ICollection<Week> Weeks { get; set; } = new List<Week>();

@@ -10,6 +10,7 @@ public static class BackgroundWorkersExtensions
 {
     public const string EspnLiveScoreKey = "BackgroundWorkers:EspnLiveScore:Enabled";
     public const string QuinielaReminderKey = "BackgroundWorkers:QuinielaReminder:Enabled";
+    public const string ProviderSyncKey = "BackgroundWorkers:ProviderSync:Enabled";
 
     public static IServiceCollection AddBackgroundWorkers(this IServiceCollection services, IConfiguration configuration)
     {
@@ -21,6 +22,11 @@ public static class BackgroundWorkersExtensions
         if (IsEnabled(configuration, QuinielaReminderKey))
         {
             services.AddHostedService<QuinielaReminderBackgroundWorker>();
+        }
+
+        if (IsEnabled(configuration, ProviderSyncKey))
+        {
+            services.AddHostedService<ProviderSyncBackgroundWorker>();
         }
 
         return services;

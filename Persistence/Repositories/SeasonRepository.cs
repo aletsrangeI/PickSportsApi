@@ -14,4 +14,12 @@ public class SeasonRepository : GenericRepository<Season>, ISeasonRepository
         return await _dbSet.AsNoTracking()
             .FirstOrDefaultAsync(s => s.LeagueId == leagueId && s.IsCurrent);
     }
+
+    public async Task<Season?> GetByProviderSerieIdAsync(int leagueId, long providerSerieId)
+    {
+        return await _dbSet.AsNoTracking()
+            .FirstOrDefaultAsync(s => s.LeagueId == leagueId
+                && s.ProviderSerieId == providerSerieId
+                && s.Active);
+    }
 }

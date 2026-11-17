@@ -1,25 +1,44 @@
 using Common;
 using Domain.Entities;
 using Interface.Persistence;
+using Interface.Providers;
 using Interface.UseCases;
 
 namespace UseCases.Seasons;
 
 public class SeasonProvisioner : ISeasonProvisioner
 {
+    private const string MensajeCalendarioDeProveedor =
+        "El calendario de esta liga se carga automáticamente desde el proveedor de esports; puede tardar unos minutos. Vuelve a intentarlo.";
+
+    private const string MensajeCalendarioDeProveedorSinJornadas =
+        "El calendario de esta liga aún no tiene jornadas; se llenan al sincronizar con el proveedor.";
+
     private readonly IUnitOfWork _unitOfWork;
     private readonly IEspnSyncService _espnSync;
+    private readonly IProviderSyncService _providerSync;
     private readonly IAppLogger<SeasonProvisioner> _logger;
 
-    public SeasonProvisioner(IUnitOfWork unitOfWork, IEspnSyncService espnSync, IAppLogger<SeasonProvisioner> logger)
+    public SeasonProvisioner(
+        IUnitOfWork unitOfWork,
+        IEspnSyncService espnSync,
+        IProviderSyncService providerSync,
+        IAppLogger<SeasonProvisioner> logger)
     {
         _unitOfWork = unitOfWork;
         _espnSync = espnSync;
+        _providerSync = providerSync;
         _logger = logger;
     }
 
     public async Task<SeasonProvisionResult> EnsureReadyAsync(League league, CancellationToken ct = default)
     {
+        // Las ligas de proveedor (PandaScore) no se siembran desde ESPN: su temporada la descubre el sync.
+        if (!string.Equals(league.Provider, "ESPN", StringComparison.OrdinalIgnoreCase))
+        {
+            return await EnsureReadyFromProviderAsync(league, ct);
+        }
+
         var season = await _unitOfWork.Seasons.GetCurrentSeasonAsync(league.Id);
         var created = false;
 
@@ -78,6 +97,39 @@ public class SeasonProvisioner : ISeasonProvisioner
             return new SeasonProvisionResult(season, created, false,
                 "La quiniela se creó, pero ESPN no respondió al cargar el calendario. Reintenta con \"Sync ESPN\".");
         }
+    }
+
+    /// <summary>
+    /// Camino de las ligas de proveedor (PandaScore): no fabrica temporadas ni llama a ESPN.
+    /// Si la liga aún no tiene serie descubierta, dispara el descubrimiento y vuelve a consultar.
+    /// </summary>
+    private async Task<SeasonProvisionResult> EnsureReadyFromProviderAsync(League league, CancellationToken ct)
+    {
+        var season = await _unitOfWork.Seasons.GetCurrentSeasonAsync(league.Id);
+
+        if (season == null)
+        {
+            try
+            {
+                await _providerSync.DiscoverNewSeriesAsync(ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError("[H-011] Excepción al descubrir series del proveedor para la liga {0}: {1}", league.Code, ex.Message);
+                return new SeasonProvisionResult(null, false, false, MensajeCalendarioDeProveedor);
+            }
+
+            season = await _unitOfWork.Seasons.GetCurrentSeasonAsync(league.Id);
+            if (season == null)
+            {
+                _logger.LogInformation("[H-011] La liga {0} aún no tiene temporada de proveedor descubierta.", league.Code);
+                return new SeasonProvisionResult(null, false, false, MensajeCalendarioDeProveedor);
+            }
+        }
+
+        var weeks = await _unitOfWork.Weeks.GetBySeasonIdAsync(season.Id);
+        var hasWeeks = weeks.Any();
+        return new SeasonProvisionResult(season, false, hasWeeks, hasWeeks ? null : MensajeCalendarioDeProveedorSinJornadas);
     }
 
     /// <summary>
