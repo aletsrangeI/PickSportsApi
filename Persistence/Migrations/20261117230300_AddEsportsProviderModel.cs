@@ -114,6 +114,13 @@ namespace Persistence.Migrations
                 columns: new[] { "SeasonId", "StageId" });
 
             migrationBuilder.CreateIndex(
+                name: "IX_Weeks_SeasonId_StageId_Label",
+                table: "Weeks",
+                columns: new[] { "SeasonId", "StageId", "Label" },
+                unique: true,
+                filter: "\"StageId\" IS NOT NULL");
+
+            migrationBuilder.CreateIndex(
                 name: "IX_Weeks_StageId",
                 table: "Weeks",
                 column: "StageId");
@@ -175,6 +182,10 @@ namespace Persistence.Migrations
 
             migrationBuilder.DropIndex(
                 name: "IX_Weeks_SeasonId_StageId",
+                table: "Weeks");
+
+            migrationBuilder.DropIndex(
+                name: "IX_Weeks_SeasonId_StageId_Label",
                 table: "Weeks");
 
             migrationBuilder.DropIndex(

@@ -12,7 +12,7 @@ using Persistence.Context;
 namespace Persistence.Migrations
 {
     [DbContext(typeof(ApplicationDbContext))]
-    [Migration("20261117223549_AddEsportsProviderModel")]
+    [Migration("20261117230300_AddEsportsProviderModel")]
     partial class AddEsportsProviderModel
     {
         /// <inheritdoc />
@@ -2416,6 +2416,10 @@ namespace Persistence.Migrations
 
                     b.HasIndex("SeasonId", "WeekNumber")
                         .IsUnique();
+
+                    b.HasIndex("SeasonId", "StageId", "Label")
+                        .IsUnique()
+                        .HasFilter("\"StageId\" IS NOT NULL");
 
                     b.ToTable("Weeks", (string)null);
                 });

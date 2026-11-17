@@ -2414,6 +2414,10 @@ namespace Persistence.Migrations
                     b.HasIndex("SeasonId", "WeekNumber")
                         .IsUnique();
 
+                    b.HasIndex("SeasonId", "StageId", "Label")
+                        .IsUnique()
+                        .HasFilter("\"StageId\" IS NOT NULL");
+
                     b.ToTable("Weeks", (string)null);
                 });
 
