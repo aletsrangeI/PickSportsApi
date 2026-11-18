@@ -73,6 +73,8 @@ public class LiguillaApplicationGraphTests
         public NodeOutcome ResolveFromEspn(LiguillaNode node, EspnKnockoutTie tie) =>
             new(node.NodeNumber, false, null);
 
+        public bool EliminatesLoser(LiguillaNode node, IReadOnlyList<LiguillaNode> nodes) => true;
+
         public NodeOutcome ResolveFromProvider(LiguillaNode node, DTO.Providers.ProviderMatchDto match) =>
             new(node.NodeNumber, false, null);
     }

@@ -93,9 +93,13 @@ public abstract class LolGraphKnockoutStrategyBase : IGraphKnockoutStrategy
         IReadOnlyList<LiguillaNode> nodes,
         IReadOnlyDictionary<string, IReadOnlyList<int>> picksByRound)
     {
+        var rounds = RoundsFor(nodes);
+        if (rounds.Count == 0)
+            throw new ArgumentException("La llave aún no está disponible.");
+
         var resolver = new ParticipantResolver(nodes, picksByRound);
 
-        foreach (var round in RoundsFor(nodes))
+        foreach (var round in rounds)
         {
             var picks = resolver.PicksOfRound(round.Code);
             if (picks.Count != round.NodeCount || picks.Distinct().Count() != picks.Count)
@@ -116,6 +120,21 @@ public abstract class LolGraphKnockoutStrategyBase : IGraphKnockoutStrategy
                     throw new ArgumentException($"Debes elegir un ganador por cruce en {round.Code}.");
             }
         }
+    }
+
+    /// <inheritdoc />
+    public bool EliminatesLoser(LiguillaNode node, IReadOnlyList<LiguillaNode> nodes)
+    {
+        var key = node.EspnEventGroupKey;
+        if (string.IsNullOrEmpty(key) || !key.StartsWith(ProviderIdPrefix, StringComparison.Ordinal))
+            return true;
+
+        if (!long.TryParse(key.AsSpan(ProviderIdPrefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out var providerId))
+            return true;
+
+        return !nodes.Any(other => ParseEdges(other.IncomingEdgesJson).Any(edge =>
+            edge.FromProviderMatchId == providerId
+            && string.Equals(edge.Kind, "loser", StringComparison.OrdinalIgnoreCase)));
     }
 
     /// <summary>El proveedor siembra equipos y ganadores: aquí no hay nada que avanzar.</summary>

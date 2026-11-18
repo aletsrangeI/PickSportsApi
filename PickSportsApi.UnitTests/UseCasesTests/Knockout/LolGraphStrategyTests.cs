@@ -89,6 +89,85 @@ public class LolGraphStrategyTests
         outcome.Should().Be(new NodeOutcome(3, false, null));
     }
 
+    // ───────────────────────── Eliminación y llave no publicada ─────────────────────────
+
+    [Fact]
+    public async Task EliminatesLoser_PerdedorDeLlaveSuperiorCaeALaInferior_NoQuedaEliminado()
+    {
+        // Arrange
+        var nodes = await BuildNodesAsync(LecFixture, KnockoutFormatCodes.LolDoubleElim, StageKinds.DoubleElim);
+        var upperSemi1 = nodes.Single(n => n.EspnEventGroupKey == $"ps:{LecUpperSemi1}");
+        var upperFinal = nodes.Single(n => n.EspnEventGroupKey == $"ps:{LecUpperFinal}");
+
+        // Act / Assert
+        _doubleElim.EliminatesLoser(upperSemi1, nodes).Should().BeFalse();
+        _doubleElim.EliminatesLoser(upperFinal, nodes).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task EliminatesLoser_PerdedorDeLlaveInferiorOGranFinal_QuedaEliminado()
+    {
+        // Arrange
+        var nodes = await BuildNodesAsync(LecFixture, KnockoutFormatCodes.LolDoubleElim, StageKinds.DoubleElim);
+        var lowerFinal = nodes.Single(n => n.EspnEventGroupKey == $"ps:{LecLowerFinal}");
+        var grandFinal = nodes.Single(n => n.EspnEventGroupKey == $"ps:{LecGrandFinal}");
+
+        // Act / Assert
+        _doubleElim.EliminatesLoser(lowerFinal, nodes).Should().BeTrue();
+        _doubleElim.EliminatesLoser(grandFinal, nodes).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task EliminatesLoser_EliminacionSimple_TodoPerdedorQuedaEliminado()
+    {
+        // Arrange
+        var nodes = await BuildNodesAsync(WorldsFixture, KnockoutFormatCodes.LolSingleElim, StageKinds.SingleElim);
+
+        // Act / Assert
+        nodes.Should().OnlyContain(n => _singleElim.EliminatesLoser(n, nodes));
+    }
+
+    [Fact]
+    public async Task Evaluate_PerdedorDeSemifinalSuperior_NoApareceEnEquiposEliminados()
+    {
+        // Arrange
+        var nodes = await BuildNodesAsync(LecFixture, KnockoutFormatCodes.LolDoubleElim, StageKinds.DoubleElim);
+        var upperSemi1 = nodes.Single(n => n.EspnEventGroupKey == $"ps:{LecUpperSemi1}");
+        upperSemi1.TeamAId.Should().NotBeNull();
+        upperSemi1.TeamBId.Should().NotBeNull();
+
+        // La llave del fixture ya terminó: solo se deja resuelto el cruce que se prueba.
+        foreach (var other in nodes.Where(n => n != upperSemi1))
+        {
+            other.IsResolved = false;
+            other.WinnerTeamId = null;
+        }
+
+        upperSemi1.WinnerTeamId = upperSemi1.TeamAId;
+        upperSemi1.IsResolved = true;
+        var loserId = upperSemi1.TeamBId!.Value;
+        var picks = new Dictionary<string, IReadOnlyList<int>> { ["D4"] = new List<int> { loserId } };
+
+        // Act
+        var score = UseCases.Liguilla.KnockoutScoringEngine.Evaluate(_doubleElim, picks, nodes);
+
+        // Assert
+        score.ShatteredTeamIds.Should().NotContain(loserId);
+    }
+
+    [Fact]
+    public void ValidatePicks_LlaveSinNodosTodavia_Lanza()
+    {
+        // Arrange
+        var picks = new Dictionary<string, IReadOnlyList<int>>();
+
+        // Act
+        var act = () => _doubleElim.ValidatePicks(new List<LiguillaNode>(), picks);
+
+        // Assert
+        act.Should().Throw<ArgumentException>().WithMessage("*llave aún no está disponible*");
+    }
+
     // ───────────────────────── RoundsFor ─────────────────────────
 
     [Fact]

@@ -40,7 +40,10 @@ public static class KnockoutScoringEngine
                 if (roundPicks.Contains(winnerId))
                     hits++;
 
-                // El perdedor del cruce queda eliminado
+                // El perdedor del cruce queda eliminado, salvo en doble eliminación cuando cae a la llave inferior.
+                if (strategy is IGraphKnockoutStrategy graph && !graph.EliminatesLoser(node, nodes))
+                    continue;
+
                 if (node.TeamAId.HasValue && node.TeamAId.Value != winnerId)
                     eliminatedTeams.Add(node.TeamAId.Value);
                 if (node.TeamBId.HasValue && node.TeamBId.Value != winnerId)

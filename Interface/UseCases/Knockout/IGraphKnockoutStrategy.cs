@@ -17,6 +17,12 @@ public interface IGraphKnockoutStrategy : IKnockoutFormatStrategy
     /// <summary>Nodos raiz (sin aristas entrantes): su primer kickoff cierra los pronosticos.</summary>
     IReadOnlyList<LiguillaNode> FirstRoundNodesFor(IReadOnlyList<LiguillaNode> nodes);
 
+    /// <summary>
+    /// True cuando perder este cruce deja al equipo fuera del torneo. En doble eliminacion el perdedor de un cruce de la llave
+    /// superior cae a la inferior (otro nodo tiene una arista <c>loser</c> desde este), asi que no esta eliminado.
+    /// </summary>
+    bool EliminatesLoser(LiguillaNode node, IReadOnlyList<LiguillaNode> nodes);
+
     /// <summary>Interpreta un partido del proveedor para un nodo. Nunca lanza: sin ganador firme devuelve IsResolved=false.</summary>
     NodeOutcome ResolveFromProvider(LiguillaNode node, ProviderMatchDto match);
 }
