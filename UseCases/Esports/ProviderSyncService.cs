@@ -114,10 +114,25 @@ public class ProviderSyncService : IProviderSyncService
 
             await CollectTouchedTournamentsAsync(delta, accumulator, ct);
 
-            // Una sola pasada por torneo: el delta puede traer decenas de partidos del mismo torneo.
-            foreach (var tournament in accumulator.TouchedTournaments.Values)
+            // Una sola pasada por torneo: el delta puede traer decenas de partidos del mismo torneo. Los
+            // partidos se piden antes de crear ninguna etapa porque, igual que en el descubrimiento, las
+            // jornadas se numeran al crearse y varios torneos nuevos de la misma serie pueden llegar
+            // juntos en el orden del proveedor. Se procesan por su primer partido real.
+            var matchesByTournament = new Dictionary<long, IReadOnlyList<ProviderMatchDto>>();
+            foreach (var tournamentId in accumulator.TouchedTournaments.Keys)
             {
-                await SyncTournamentAsync(tournament, accumulator, ct);
+                matchesByTournament[tournamentId] = await _client.GetTournamentMatchesAsync(tournamentId, ct);
+            }
+
+            var touchedTournaments = accumulator.TouchedTournaments.Values
+                .OrderBy(t => FirstScheduledUtc(matchesByTournament[t.TournamentId]) ?? DateTime.MaxValue)
+                .ThenBy(t => t.TournamentId)
+                .ToList();
+
+            foreach (var tournament in touchedTournaments)
+            {
+                await SyncTournamentAsync(
+                    tournament, matchesByTournament[tournament.TournamentId], accumulator, ct);
             }
 
             // La temporada vigente de cada liga tocada por el delta se recalcula una sola vez por ciclo
@@ -224,12 +239,16 @@ public class ProviderSyncService : IProviderSyncService
         }
     }
 
-    private async Task SyncTournamentAsync(TouchedTournament context, SyncAccumulator accumulator, CancellationToken ct)
+    private async Task SyncTournamentAsync(
+        TouchedTournament context,
+        IReadOnlyList<ProviderMatchDto> allMatches,
+        SyncAccumulator accumulator,
+        CancellationToken ct)
     {
         var (name, hasBracket) = await GetTournamentMetadataAsync(context.SerieId, context.TournamentId, accumulator, ct);
 
-        // Los partidos del torneo se piden una sola vez y alimentan al clasificador y a las jornadas.
-        var allMatches = await _client.GetTournamentMatchesAsync(context.TournamentId, ct);
+        // Los partidos del torneo se piden una sola vez por ciclo (los trae el llamador) y alimentan al
+        // clasificador y a las jornadas.
 
         var stages = await GetSeasonStagesAsync(context.Season, accumulator);
         var stage = stages.FirstOrDefault(s => s.ProviderTournamentId == context.TournamentId);
@@ -791,7 +810,16 @@ public class ProviderSyncService : IProviderSyncService
         var stages = new List<CompetitionStage>();
         accumulator.StagesBySeason[season.Id] = stages;
 
-        foreach (var (tournament, matches) in matchesByTournament)
+        // Las jornadas se numeran al crearse ("máximo + 1") y los torneos de una serie llegan con el
+        // `begin_at` de la serie y en el orden del proveedor (Playoffs primero): se procesan en el orden
+        // cronológico real de su primer partido, con los torneos sin ninguna fecha al final. El desempate
+        // por identificador mantiene el resultado determinista cuando dos torneos comparten fecha.
+        var orderedTournaments = matchesByTournament
+            .OrderBy(t => FirstScheduledUtc(t.Matches) ?? DateTime.MaxValue)
+            .ThenBy(t => t.Tournament.Id)
+            .ToList();
+
+        foreach (var (tournament, matches) in orderedTournaments)
         {
             var stage = await UpsertStageAsync(
                 season, stages, tournament.Id, tournament.Name, tournament.HasBracket, matches, accumulator);
@@ -901,6 +929,24 @@ public class ProviderSyncService : IProviderSyncService
         var weeks = (await _unitOfWork.Weeks.GetBySeasonAsync(season.Id)).ToList();
         accumulator.WeeksBySeason[season.Id] = weeks;
         return weeks;
+    }
+
+    /// <summary>
+    /// Fecha del primer partido programado de un torneo; <c>null</c> si ninguno de sus partidos tiene
+    /// fecha. Es el criterio con el que se ordenan los torneos de una serie antes de crear sus etapas:
+    /// el <c>begin_at</c> del torneo no sirve porque el Playoffs de LEC lo comparte con la serie.
+    /// </summary>
+    private static DateTime? FirstScheduledUtc(IReadOnlyList<ProviderMatchDto> matches)
+    {
+        DateTime? first = null;
+
+        foreach (var match in matches)
+        {
+            if (match.ScheduledAtUtc is null) continue;
+            if (first is null || match.ScheduledAtUtc.Value < first.Value) first = match.ScheduledAtUtc;
+        }
+
+        return first;
     }
 
     /// <summary>

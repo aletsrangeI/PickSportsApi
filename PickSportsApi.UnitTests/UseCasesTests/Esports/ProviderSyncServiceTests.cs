@@ -46,6 +46,7 @@ public class ProviderSyncServiceTests
     private readonly List<Team> _insertedTeams = new();
     private readonly List<DbMatch> _insertedMatches = new();
     private readonly List<Week> _insertedWeeks = new();
+    private readonly List<CompetitionStage> _insertedStages = new();
     private Week? _week;
     private int _nextEntityId = 1000;
 
@@ -84,6 +85,7 @@ public class ProviderSyncServiceTests
             .Callback<CompetitionStage>(stage =>
             {
                 stage.Id = ++_nextEntityId;
+                _insertedStages.Add(stage);
                 _freshStages[stage.Id] = stage;
             })
             .ReturnsAsync(true);
@@ -1442,6 +1444,106 @@ public class ProviderSyncServiceTests
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
+    // 19. LAS JORNADAS SE NUMERAN EN EL ORDEN CRONOLÓGICO REAL DE LAS ETAPAS (OC-C)
+    // ═══════════════════════════════════════════════════════════════════════════
+
+    [Fact]
+    public async Task DiscoverNewSeriesAsync_ConPlayoffsAntesQueLaFaseRegularEnElProveedor_NumeraPrimeroLaFaseRegular()
+    {
+        // Arrange: el proveedor lista Playoffs primero, pero su primer partido es 20 días después.
+        var serie = CreateProviderSerie();
+        var playoffs = CreateTournament(21814, "Playoffs", BaseDate.AddDays(19), BaseDate.AddDays(20));
+        var faseRegular = CreateTournament(21813, "Fase regular", BaseDate.AddDays(-1), BaseDate.AddDays(1));
+
+        var partidoPlayoffs = CreateMatch(id: 2001, tournamentId: playoffs.Id, scheduledAt: BaseDate.AddDays(20));
+        var partidoRegular = CreateMatch(id: 1001, tournamentId: faseRegular.Id, scheduledAt: BaseDate.AddDays(1));
+
+        ArrangeLeagueWithTournaments(
+            serie, (playoffs, new[] { partidoPlayoffs }), (faseRegular, new[] { partidoRegular }));
+        ArrangePlanPerTournament();
+
+        // Act
+        await CreateService().DiscoverNewSeriesAsync();
+
+        // Assert: la jornada de la fase regular nace antes que la de Playoffs, no en el orden del proveedor.
+        var etapaRegular = _insertedStages.Should().ContainSingle(s => s.Name == "Fase regular").Which;
+        var etapaPlayoffs = _insertedStages.Should().ContainSingle(s => s.Name == "Playoffs").Which;
+
+        _insertedWeeks.Should().HaveCount(2);
+        _insertedWeeks.Single(w => w.StageId == etapaRegular.Id).WeekNumber.Should().Be(1);
+        _insertedWeeks.Single(w => w.StageId == etapaPlayoffs.Id).WeekNumber.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task DiscoverNewSeriesAsync_ConTorneoSinFechas_ProcesaEseTorneoAlFinal()
+    {
+        // Arrange: el torneo sin fechas llega primero en el orden del proveedor.
+        var serie = CreateProviderSerie();
+        var sinFechas = CreateTournament(21815, "Torneo sin fechas", null, null);
+        var playoffs = CreateTournament(21814, "Playoffs", BaseDate.AddDays(19), BaseDate.AddDays(20));
+        var faseRegular = CreateTournament(21813, "Fase regular", BaseDate.AddDays(-1), BaseDate.AddDays(1));
+
+        var partidoSinFecha = CreateMatchWithoutDate(3001, sinFechas.Id);
+        var partidoPlayoffs = CreateMatch(id: 2001, tournamentId: playoffs.Id, scheduledAt: BaseDate.AddDays(20));
+        var partidoRegular = CreateMatch(id: 1001, tournamentId: faseRegular.Id, scheduledAt: BaseDate.AddDays(1));
+
+        ArrangeLeagueWithTournaments(
+            serie,
+            (sinFechas, new[] { partidoSinFecha }),
+            (playoffs, new[] { partidoPlayoffs }),
+            (faseRegular, new[] { partidoRegular }));
+        ArrangePlanPerTournament();
+
+        // Act
+        await CreateService().DiscoverNewSeriesAsync();
+
+        // Assert: el torneo sin fechas se crea al final, después de los dos que sí tienen calendario.
+        _insertedStages.Should().HaveCount(3);
+        _insertedStages[^1].Name.Should().Be("Torneo sin fechas");
+        _insertedStages[^1].FirstMatchUtc.Should().BeNull();
+        _insertedStages[..2].Select(s => s.Name).Should().Equal("Fase regular", "Playoffs");
+        _insertedWeeks.Select(w => w.WeekNumber).Should().BeEquivalentTo(new[] { 1, 2 });
+    }
+
+    [Fact]
+    public async Task SyncDeltaAsync_ConDosTorneosNuevosDeLaMismaSerie_NumeraAntesElDePrimerPartidoMasTemprano()
+    {
+        // Arrange: la temporada ya existe, pero ninguna de sus dos etapas. El delta trae primero Playoffs.
+        ArrangeState();
+        ArrangeCompetition();
+        _mockStages.Setup(s => s.GetBySeasonAsync(20)).ReturnsAsync(new List<CompetitionStage>());
+        _mockWeeks.Setup(w => w.GetBySeasonAsync(20)).ReturnsAsync(new List<Week>());
+
+        var playoffs = CreateTournament(21814, "Playoffs", BaseDate.AddDays(19), BaseDate.AddDays(20));
+        var faseRegular = CreateTournament(21813, "Fase regular", BaseDate.AddDays(-1), BaseDate.AddDays(1));
+
+        var partidoPlayoffs = CreateMatch(id: 2001, tournamentId: playoffs.Id, scheduledAt: BaseDate.AddDays(20));
+        var partidoRegular = CreateMatch(id: 1001, tournamentId: faseRegular.Id, scheduledAt: BaseDate.AddDays(1));
+
+        ArrangeDelta(partidoPlayoffs, partidoRegular);
+        _mockClient.Setup(c => c.GetSerieTournamentsAsync(ProviderSerieId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ProviderTournamentDto> { playoffs, faseRegular });
+        _mockClient.Setup(c => c.GetTournamentMatchesAsync(playoffs.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { partidoPlayoffs });
+        _mockClient.Setup(c => c.GetTournamentMatchesAsync(faseRegular.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { partidoRegular });
+        ArrangePlanPerTournament();
+
+        // Act
+        await CreateService().SyncDeltaAsync();
+
+        // Assert: la etapa y la jornada de la fase regular se crean antes, pese al orden del delta.
+        var etapaRegular = _insertedStages.Should().ContainSingle(s => s.Name == "Fase regular").Which;
+        var etapaPlayoffs = _insertedStages.Should().ContainSingle(s => s.Name == "Playoffs").Which;
+
+        _insertedWeeks.Should().HaveCount(2);
+        _insertedWeeks.Single(w => w.StageId == etapaRegular.Id).WeekNumber.Should().Be(1);
+        _insertedWeeks.Single(w => w.StageId == etapaPlayoffs.Id).WeekNumber.Should().Be(2);
+        etapaRegular.Order.Should().Be(1);
+        etapaPlayoffs.Order.Should().Be(2);
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════════
     // ARRANGE
     // ═══════════════════════════════════════════════════════════════════════════
 
@@ -1605,6 +1707,75 @@ public class ProviderSyncServiceTests
         _mockSeasons.Setup(s => s.InsertAsync(It.IsAny<Season>())).ReturnsAsync(true);
     }
 
+    /// <summary>
+    /// Liga de proveedor con una serie nueva cuyos torneos llegan en el orden indicado, cada uno con sus
+    /// partidos. La temporada nace sin etapas ni jornadas registradas.
+    /// </summary>
+    private void ArrangeLeagueWithTournaments(
+        ProviderSerieDto serie,
+        params (ProviderTournamentDto Tournament, ProviderMatchDto[] Matches)[] tournaments)
+    {
+        ArrangeLeagueWithSeries(serie);
+
+        _mockClient.Setup(c => c.GetSerieTournamentsAsync(serie.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(tournaments.Select(t => t.Tournament).ToList());
+
+        foreach (var (tournament, matches) in tournaments)
+        {
+            _mockClient.Setup(c => c.GetTournamentMatchesAsync(tournament.Id, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(matches);
+        }
+
+        _mockSeasons.Setup(s => s.InsertAsync(It.IsAny<Season>()))
+            .Callback<Season>(season =>
+            {
+                season.Id = 20;
+                _freshSeasons[season.Id] = season;
+            })
+            .ReturnsAsync(true);
+
+        _mockWeeks.Setup(w => w.GetBySeasonAsync(It.IsAny<int>())).ReturnsAsync(new List<Week>());
+    }
+
+    /// <summary>
+    /// Constructor de jornadas que devuelve una jornada por etapa con el partido recibido. Sirve para
+    /// series con varios torneos: cada uno recibe su propia etiqueta, derivada de su partido.
+    /// </summary>
+    private void ArrangePlanPerTournament()
+    {
+        _mockWeekBuilder
+            .Setup(b => b.Build(It.IsAny<string>(), It.IsAny<IReadOnlyList<ProviderMatchDto>>(), It.IsAny<IReadOnlyList<ProviderMatchDto>?>()))
+            .Returns((string kind, IReadOnlyList<ProviderMatchDto> matches, IReadOnlyList<ProviderMatchDto>? bracket) =>
+            {
+                var fechas = matches
+                    .Where(m => m.ScheduledAtUtc.HasValue)
+                    .Select(m => m.ScheduledAtUtc!.Value)
+                    .ToList();
+
+                var inicio = fechas.Count > 0 ? fechas.Min() : BaseDate;
+                var fin = fechas.Count > 0 ? fechas.Max() : BaseDate;
+
+                return new List<WeekPlan>
+                {
+                    new(1, $"Semana {matches[0].Id}", inicio, fin, new List<long> { matches[0].Id })
+                };
+            });
+    }
+
+    /// <summary>Serie del proveedor con la ventana del descubrimiento predeterminado abierta.</summary>
+    private static ProviderSerieDto CreateProviderSerie() => new(
+        ProviderSerieId,
+        ProviderLeagueId,
+        "Summer 2026",
+        2026,
+        "Summer",
+        DateTime.UtcNow.AddDays(-30),
+        DateTime.UtcNow.AddDays(60));
+
+    private static ProviderTournamentDto CreateTournament(
+        long id, string name, DateTime? beginAt, DateTime? endAt) =>
+        new(id, name, ProviderSerieId, false, beginAt, endAt);
+
     /// <summary>Temporada de la liga de pruebas, con serie de proveedor opcional y bandera de vigencia.</summary>
     private Season CreateSeason(
         int id,
@@ -1677,7 +1848,8 @@ public class ProviderSyncServiceTests
         long? winnerTeamId = 11,
         IReadOnlyList<ProviderOpponentDto>? opponents = null,
         DateTime? scheduledAt = null,
-        IReadOnlyList<ProviderResultDto>? results = null)
+        IReadOnlyList<ProviderResultDto>? results = null,
+        long tournamentId = ProviderTournamentId)
     {
         opponents ??= new List<ProviderOpponentDto>
         {
@@ -1693,7 +1865,7 @@ public class ProviderSyncServiceTests
             scheduledAt ?? BaseDate,
             status,
             numberOfGames,
-            ProviderTournamentId,
+            tournamentId,
             ProviderSerieId,
             ProviderLeagueId,
             opponents,
@@ -1703,4 +1875,28 @@ public class ProviderSyncServiceTests
             false,
             BaseDate.AddHours(1));
     }
+
+    /// <summary>
+    /// Partido del proveedor todavía sin fecha programada (el <c>begin_at</c> es nulo): no genera
+    /// jornada ni partido, pero su torneo sí crea etapa.
+    /// </summary>
+    private static ProviderMatchDto CreateMatchWithoutDate(long id, long tournamentId) => new(
+        id,
+        "Semifinal: TBD vs TBD",
+        null,
+        "not_started",
+        5,
+        tournamentId,
+        ProviderSerieId,
+        ProviderLeagueId,
+        new List<ProviderOpponentDto>
+        {
+            new(11, "T1", "T1 Esports", "https://cdn.example/t1.png"),
+            new(12, "GEN", "Gen.G", "https://cdn.example/gen.png")
+        },
+        new List<ProviderResultDto>(),
+        null,
+        Array.Empty<ProviderPrevMatchDto>(),
+        false,
+        BaseDate);
 }
