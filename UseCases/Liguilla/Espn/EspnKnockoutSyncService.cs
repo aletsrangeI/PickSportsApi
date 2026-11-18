@@ -56,6 +56,9 @@ public class EspnKnockoutSyncService : IEspnKnockoutSyncService
         var league = await _unitOfWork.Leagues.GetAsync(leagueId);
         if (league == null) return 0;
 
+        // SPEC-028 Fase 2: las ligas de proveedor (PandaScore/LoL) no se sincronizan con ESPN.
+        if (!league.UsesEspn) return 0;
+
         var strategy = _resolver.For(league);
         if (strategy == null || !_parser.SupportedFormatCodes.Contains(strategy.FormatCode)) return 0;
 

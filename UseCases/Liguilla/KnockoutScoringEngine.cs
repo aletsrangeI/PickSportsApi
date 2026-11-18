@@ -22,7 +22,7 @@ public static class KnockoutScoringEngine
         int expectedNodeCount = 0;
         int roundPointsSum = 0;
 
-        foreach (var round in strategy.Rounds)
+        foreach (var round in strategy.RoundsOf(nodes))
         {
             IReadOnlyList<int> roundPicks = picksByRound.TryGetValue(round.Code, out var picks) ? picks : Array.Empty<int>();
             var roundNodes = nodes

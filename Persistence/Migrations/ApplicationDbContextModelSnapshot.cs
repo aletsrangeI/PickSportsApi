@@ -939,11 +939,19 @@ namespace Persistence.Migrations
                         .HasMaxLength(80)
                         .HasColumnType("character varying(80)");
 
+                    b.Property<string>("IncomingEdgesJson")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
                     b.Property<bool>("IsResolved")
                         .HasColumnType("boolean");
 
                     b.Property<DateTime?>("KickoffUtc")
                         .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("Label")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
 
                     b.Property<DateTime?>("LastModified")
                         .HasColumnType("timestamp without time zone");

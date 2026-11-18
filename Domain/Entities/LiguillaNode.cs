@@ -18,6 +18,11 @@ public class LiguillaNode : BaseAuditableEntity
     /// <summary>"east"/"west" (NHL) o "afc"/"nfc" (NFL); null si la liga no divide por conferencia.</summary>
     public string? Conference { get; set; }
 
+    /// <summary>SPEC-028 Fase 2: etiqueta visible del nodo ("Semifinal superior"); null en formatos fijos.</summary>
+    public string? Label { get; set; }
+    /// <summary>SPEC-028 Fase 2: aristas entrantes como JSON <c>[{"from":123,"kind":"winner"}]</c> (id de partido del proveedor); null en formatos fijos.</summary>
+    public string? IncomingEdgesJson { get; set; }
+
     public int? SeedA { get; set; }
     public int? SeedB { get; set; }
 

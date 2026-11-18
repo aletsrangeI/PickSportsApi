@@ -63,6 +63,9 @@ public static class ConfigureServices
         services.AddScoped<IKnockoutFormatStrategy, UseCases.Liguilla.Strategies.NhlBestOfSevenStrategy>();
         services.AddScoped<IKnockoutFormatStrategy, UseCases.Liguilla.Strategies.NflReseededStrategy>();
         services.AddScoped<IKnockoutFormatStrategy, UseCases.Liguilla.Strategies.UefaTwoLegStrategy>();
+        // SPEC-028 Fase 2: llaves de LoL resueltas por grafo (doble y simple eliminación).
+        services.AddScoped<IKnockoutFormatStrategy, UseCases.Liguilla.Strategies.LolDoubleElimStrategy>();
+        services.AddScoped<IKnockoutFormatStrategy, UseCases.Liguilla.Strategies.LolSingleElimStrategy>();
         services.AddScoped<IKnockoutStrategyResolver, UseCases.Liguilla.KnockoutStrategyResolver>();
         services.AddScoped<IEspnKnockoutParser, UseCases.Liguilla.Espn.EspnKnockoutParser>();
         services.AddScoped<IEspnKnockoutSyncService, UseCases.Liguilla.Espn.EspnKnockoutSyncService>();
@@ -92,6 +95,9 @@ public static class ConfigureServices
         services.AddSingleton<ILolWeekBuilder, LolWeekBuilder>();
         services.AddSingleton<IBracketGraphBuilder, BracketGraphBuilder>();
         services.AddSingleton<IProviderStatusMapper, ProviderStatusMapper>();
+
+        // SPEC-028 Fase 2: siembra los nodos oficiales de la llave de LoL desde el proveedor.
+        services.AddScoped<ILolBracketNodeSync, UseCases.Esports.LolBracketNodeSync>();
 
         // Sincronización scoped, igual que IEspnSyncService.
         services.AddScoped<IProviderSyncService, ProviderSyncService>();

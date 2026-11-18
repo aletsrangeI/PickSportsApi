@@ -159,18 +159,18 @@ public class DatabaseInitializer
         // 2.b Ligas de proveedor (PandaScore / League of Legends). Idempotente por Code.
         var providerLeaguesToSeed = new[]
         {
-            new { Code = "lck", Name = "LCK", ProviderLeagueId = 293L },
-            new { Code = "lec", Name = "LEC", ProviderLeagueId = 4197L },
-            new { Code = "lcs", Name = "LCS", ProviderLeagueId = 4198L },
-            new { Code = "msi", Name = "Mid-Season Invitational", ProviderLeagueId = 300L },
-            new { Code = "worlds", Name = "Worlds", ProviderLeagueId = 297L },
-            new { Code = "first-stand", Name = "First Stand", ProviderLeagueId = 5369L }
+            new { Code = "lck", Name = "LCK", ProviderLeagueId = 293L, KnockoutFormatCode = (string?)KnockoutFormatCodes.LolDoubleElim },
+            new { Code = "lec", Name = "LEC", ProviderLeagueId = 4197L, KnockoutFormatCode = (string?)KnockoutFormatCodes.LolDoubleElim },
+            new { Code = "lcs", Name = "LCS", ProviderLeagueId = 4198L, KnockoutFormatCode = (string?)KnockoutFormatCodes.LolDoubleElim },
+            new { Code = "msi", Name = "Mid-Season Invitational", ProviderLeagueId = 300L, KnockoutFormatCode = (string?)KnockoutFormatCodes.LolDoubleElim },
+            new { Code = "worlds", Name = "Worlds", ProviderLeagueId = 297L, KnockoutFormatCode = (string?)KnockoutFormatCodes.LolSingleElim },
+            new { Code = "first-stand", Name = "First Stand", ProviderLeagueId = 5369L, KnockoutFormatCode = (string?)null }
         };
 
         foreach (var l in providerLeaguesToSeed)
         {
-            var exists = await _context.Leagues.AnyAsync(x => x.Code == l.Code);
-            if (!exists)
+            var existingProviderLeague = await _context.Leagues.FirstOrDefaultAsync(x => x.Code == l.Code);
+            if (existingProviderLeague == null)
             {
                 await _context.Leagues.AddAsync(new League
                 {
@@ -182,9 +182,14 @@ public class DatabaseInitializer
                     WeeksCount = 0,
                     Provider = ProviderCodes.PandaScore,
                     ProviderLeagueId = l.ProviderLeagueId,
+                    KnockoutFormatCode = l.KnockoutFormatCode,
                     Active = true,
                     Created = DateTime.UtcNow
                 });
+            }
+            else if (existingProviderLeague.KnockoutFormatCode == null && l.KnockoutFormatCode != null)
+            {
+                existingProviderLeague.KnockoutFormatCode = l.KnockoutFormatCode;
             }
         }
 

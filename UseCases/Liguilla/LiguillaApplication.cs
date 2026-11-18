@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Domain.Entities;
 using DTO.Liguilla;
 using Interface.Persistence;
@@ -79,7 +80,8 @@ public class LiguillaApplication : ILiguillaApplication
         // Determinar status operativo
         DateTime? lockDeadlineUtc = GetLockDeadline(firstRoundNodes);
         bool isLocked = IsPicksLocked(lockDeadlineUtc, firstRoundNodes);
-        string finalRoundCode = strategy.Rounds[^1].Code;
+        var rounds = strategy.RoundsOf(nodes);
+        string finalRoundCode = rounds.Count > 0 ? rounds[^1].Code : string.Empty;
         bool isFinished = nodes.Any(n => string.Equals(n.Round, finalRoundCode, StringComparison.OrdinalIgnoreCase) && n.IsResolved);
 
         string status;
@@ -110,7 +112,7 @@ public class LiguillaApplication : ILiguillaApplication
         qualifiedTeams = qualifiedTeams.OrderBy(t => t.Seed).ThenBy(t => t.Name, StringComparer.Ordinal).ToList();
 
         // Mapear nodos
-        var nodeDtos = nodes.Select(MapNode).ToList();
+        var nodeDtos = nodes.Select(n => MapNode(n, nodes)).ToList();
 
         // Obtener el bracket del usuario
         var userBracketEntity = await _unitOfWork.Liguilla.GetBracketAsync(quinielaId, userId, ct);
@@ -132,7 +134,7 @@ public class LiguillaApplication : ILiguillaApplication
         {
             IsAvailable = true,
             FormatCode = strategy.FormatCode,
-            Rounds = strategy.Rounds.Select(MapRound).ToList(),
+            Rounds = rounds.Select(r => MapRound(strategy, nodes, r)).ToList(),
             Status = status,
             LockDeadlineUtc = lockDeadlineUtc,
             QualifiedTeams = qualifiedTeams,
@@ -293,7 +295,8 @@ public class LiguillaApplication : ILiguillaApplication
         var members = await _unitOfWork.QuinielaMembers.GetMembersAsync(quinielaId);
         var memberMap = members.ToDictionary(m => m.UserId, m => m);
 
-        string finalRoundCode = strategy.Rounds[^1].Code;
+        var standingsRounds = strategy.RoundsOf(nodes);
+        string finalRoundCode = standingsRounds.Count > 0 ? standingsRounds[^1].Code : string.Empty;
         var finalNode = nodes.FirstOrDefault(n => string.Equals(n.Round, finalRoundCode, StringComparison.OrdinalIgnoreCase));
         bool finalResolved = finalNode != null && finalNode.IsResolved && finalNode.WinnerTeamId.HasValue;
 
@@ -304,7 +307,7 @@ public class LiguillaApplication : ILiguillaApplication
         {
             var picks = await LoadPicksAsync(bracket, strategy, ct);
             var score = KnockoutScoringEngine.Evaluate(strategy, picks, nodes);
-            var (firstPts, middlePts, lastPts) = SplitPoints(strategy, score);
+            var (firstPts, middlePts, lastPts) = SplitPoints(strategy, score, nodes);
             int totalPts = score.TotalPoints;
 
             if (bracket.TotalScore != totalPts || bracket.QfPoints != firstPts || bracket.SfPoints != middlePts || bracket.ChampionPoints != lastPts)
@@ -348,7 +351,7 @@ public class LiguillaApplication : ILiguillaApplication
         // 3. Puntos de cada ronda, de la última intermedia hacia la primera (excluye la final)
         // 4. SubmittedAtUtc asc
         // En Liga MX (QF, SF, FINAL) equivale a SfPoints y luego QfPoints.
-        var tiebreakRounds = strategy.Rounds.Take(strategy.Rounds.Count - 1).Reverse().Select(r => r.Code).ToList();
+        var tiebreakRounds = standingsRounds.Take(standingsRounds.Count - 1).Reverse().Select(r => r.Code).ToList();
         var ordered = evaluatedItems
             .OrderByDescending(x => x.TotalPoints)
             .ThenByDescending(x => x.ChampionPickedCorrectly);
@@ -430,8 +433,8 @@ public class LiguillaApplication : ILiguillaApplication
         return league == null ? (null, null) : (league, _strategyResolver.For(league));
     }
 
-    private static List<LiguillaNode> GetFirstRoundNodes(IKnockoutFormatStrategy strategy, IReadOnlyList<LiguillaNode> nodes) =>
-        nodes.Where(n => string.Equals(n.Round, strategy.FirstPickableRoundCode, StringComparison.OrdinalIgnoreCase)).ToList();
+    private static IReadOnlyList<LiguillaNode> GetFirstRoundNodes(IKnockoutFormatStrategy strategy, IReadOnlyList<LiguillaNode> nodes) =>
+        strategy.FirstRoundNodesOf(nodes);
 
     private static DateTime? GetLockDeadline(IReadOnlyList<LiguillaNode> firstRoundNodes) =>
         firstRoundNodes.Where(n => n.KickoffUtc.HasValue).Select(n => n.KickoffUtc).Min();
@@ -531,10 +534,14 @@ public class LiguillaApplication : ILiguillaApplication
     }
 
     /// <summary>Puntos de la primera ronda, de las intermedias y de la última (campeón): el desglose que expone el DTO.</summary>
-    private static (int First, int Middle, int Last) SplitPoints(IKnockoutFormatStrategy strategy, KnockoutScore score)
+    private static (int First, int Middle, int Last) SplitPoints(
+        IKnockoutFormatStrategy strategy,
+        KnockoutScore score,
+        IReadOnlyList<LiguillaNode> nodes)
     {
-        string firstCode = strategy.Rounds[0].Code;
-        string lastCode = strategy.Rounds[^1].Code;
+        var rounds = strategy.RoundsOf(nodes);
+        string firstCode = rounds.Count > 0 ? rounds[0].Code : string.Empty;
+        string lastCode = rounds.Count > 0 ? rounds[^1].Code : string.Empty;
         int first = score.PointsByRound.TryGetValue(firstCode, out var f) ? f : 0;
         int last = score.PointsByRound.TryGetValue(lastCode, out var l) ? l : 0;
         int middle = score.PointsByRound
@@ -549,14 +556,31 @@ public class LiguillaApplication : ILiguillaApplication
     private static int PickAt(IReadOnlyDictionary<string, IReadOnlyList<int>> picks, string roundCode, int index) =>
         picks.TryGetValue(roundCode, out var list) && index < list.Count ? list[index] : 0;
 
-    private static LiguillaRoundDto MapRound(KnockoutRound round) => new()
+    private static LiguillaRoundDto MapRound(IKnockoutFormatStrategy strategy, IReadOnlyList<LiguillaNode> nodes, KnockoutRound round) => new()
     {
         Code = round.Code,
         Order = round.Order,
         WinnersToPick = round.WinnersToPick,
         PointsPerHit = round.PointsPerHit,
-        NodeCount = round.NodeCount
+        NodeCount = round.NodeCount,
+        // Solo las llaves de grafo traen etiquetas por nivel; en los formatos fijos el cliente usa su diccionario.
+        Label = strategy is IGraphKnockoutStrategy ? BuildRoundLabel(nodes, round.Code) : null
     };
+
+    /// <summary>Etiquetas distintas de los nodos del nivel, en orden de número de nodo, unidas con " / ".</summary>
+    private static string? BuildRoundLabel(IReadOnlyList<LiguillaNode> nodes, string roundCode)
+    {
+        var labels = nodes
+            .Where(n => string.Equals(n.Round, roundCode, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(n => n.NodeNumber)
+            .Select(n => n.Label)
+            .Where(label => !string.IsNullOrWhiteSpace(label))
+            .Select(label => label!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return labels.Count > 0 ? string.Join(" / ", labels) : null;
+    }
 
     private static LiguillaTeamDto MapTeam(Team team, int seed) => new()
     {
@@ -569,7 +593,7 @@ public class LiguillaApplication : ILiguillaApplication
         Seed = seed
     };
 
-    private static LiguillaNodeDto MapNode(LiguillaNode node) => new()
+    private static LiguillaNodeDto MapNode(LiguillaNode node, IReadOnlyList<LiguillaNode> nodes) => new()
     {
         Id = node.Id,
         Round = node.Round,
@@ -580,8 +604,61 @@ public class LiguillaApplication : ILiguillaApplication
         IsResolved = node.IsResolved,
         ResolvedAtUtc = node.ResolvedAtUtc,
         KickoffUtc = node.KickoffUtc,
-        Conference = node.Conference
+        Conference = node.Conference,
+        Label = node.Label,
+        Side = ResolveSide(node.Label),
+        Incoming = ParseIncomingEdges(node.IncomingEdgesJson, nodes)
     };
+
+    /// <summary>Regla del plan: "upper" si la etiqueta termina en "superior", "lower" si termina en "inferior".</summary>
+    private static string? ResolveSide(string? label)
+    {
+        if (string.IsNullOrWhiteSpace(label))
+            return null;
+
+        string trimmed = label.Trim();
+        if (trimmed.EndsWith("superior", StringComparison.OrdinalIgnoreCase))
+            return "upper";
+        if (trimmed.EndsWith("inferior", StringComparison.OrdinalIgnoreCase))
+            return "lower";
+
+        return null;
+    }
+
+    /// <summary>Aristas entrantes del nodo traducidas a su número de nodo. JSON nulo, inválido o arista huérfana: se omite.</summary>
+    private static List<LiguillaNodeEdgeDto> ParseIncomingEdges(string? json, IReadOnlyList<LiguillaNode> nodes)
+    {
+        var edges = new List<LiguillaNodeEdgeDto>();
+        if (string.IsNullOrWhiteSpace(json))
+            return edges;
+
+        List<KnockoutNodeEdge>? parsed;
+        try
+        {
+            parsed = JsonSerializer.Deserialize<List<KnockoutNodeEdge>>(json, IncomingEdgesJsonOptions);
+        }
+        catch (JsonException)
+        {
+            return edges;
+        }
+
+        if (parsed == null)
+            return edges;
+
+        foreach (var edge in parsed)
+        {
+            string key = $"ps:{edge.FromProviderMatchId}";
+            var source = nodes.FirstOrDefault(n => string.Equals(n.EspnEventGroupKey, key, StringComparison.OrdinalIgnoreCase));
+            if (source == null)
+                continue;
+
+            edges.Add(new LiguillaNodeEdgeDto { FromNodeNumber = source.NodeNumber, Kind = edge.Kind });
+        }
+
+        return edges;
+    }
+
+    private static readonly JsonSerializerOptions IncomingEdgesJsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     private static LiguillaBracketDetailDto MapBracketDetail(
         LiguillaBracket bracket,
@@ -592,7 +669,7 @@ public class LiguillaApplication : ILiguillaApplication
         IReadOnlyDictionary<string, IReadOnlyList<int>> picks)
     {
         var score = KnockoutScoringEngine.Evaluate(strategy, picks, nodes);
-        var (firstPts, middlePts, lastPts) = SplitPoints(strategy, score);
+        var (firstPts, middlePts, lastPts) = SplitPoints(strategy, score, nodes);
         bool isFmf = strategy.FormatCode == FmfLiguillaStrategy.Code;
 
         var dto = new LiguillaBracketDetailDto

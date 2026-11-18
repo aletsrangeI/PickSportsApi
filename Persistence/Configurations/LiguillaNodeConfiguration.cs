@@ -14,6 +14,9 @@ public class LiguillaNodeConfiguration : IEntityTypeConfiguration<LiguillaNode>
         builder.Property(n => n.Round).HasMaxLength(20).IsRequired();
         builder.Property(n => n.EspnEventGroupKey).HasMaxLength(80);
         builder.Property(n => n.Conference).HasMaxLength(10);
+        // SPEC-028 Fase 2: etiqueta visible y aristas entrantes serializadas de la llave de LoL.
+        builder.Property(n => n.Label).HasMaxLength(80);
+        builder.Property(n => n.IncomingEdgesJson).HasMaxLength(2000);
 
         builder.HasIndex(n => new { n.SeasonId, n.NodeNumber }).IsUnique();
 

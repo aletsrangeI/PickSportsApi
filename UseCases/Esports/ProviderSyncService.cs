@@ -48,6 +48,8 @@ public class ProviderSyncService : IProviderSyncService
     private readonly IProviderStatusMapper _statusMapper;
     private readonly IAppLogger<ProviderSyncService> _logger;
     private readonly IOptions<PandaScoreOptions>? _options;
+    private readonly IBracketGraphBuilder? _bracketGraphBuilder;
+    private readonly ILolBracketNodeSync? _bracketNodeSync;
 
     public ProviderSyncService(
         IUnitOfWork unitOfWork,
@@ -56,7 +58,9 @@ public class ProviderSyncService : IProviderSyncService
         ILolWeekBuilder weekBuilder,
         IProviderStatusMapper statusMapper,
         IAppLogger<ProviderSyncService> logger,
-        IOptions<PandaScoreOptions>? options = null)
+        IOptions<PandaScoreOptions>? options = null,
+        IBracketGraphBuilder? bracketGraphBuilder = null,
+        ILolBracketNodeSync? bracketNodeSync = null)
     {
         _unitOfWork = unitOfWork;
         _client = client;
@@ -65,6 +69,8 @@ public class ProviderSyncService : IProviderSyncService
         _statusMapper = statusMapper;
         _logger = logger;
         _options = options;
+        _bracketGraphBuilder = bracketGraphBuilder;
+        _bracketNodeSync = bracketNodeSync;
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -262,6 +268,23 @@ public class ProviderSyncService : IProviderSyncService
         await RefreshStageDatesAsync(stage, stages, allMatches);
 
         await PersistStageAsync(context.League, context.Season, stage, allMatches, bracket, accumulator, ct);
+
+        // SPEC-028 Fase 2: siembra y refresca los nodos oficiales de la llave. Un fallo aquí no tumba el ciclo.
+        if (bracket is not null && _bracketNodeSync is not null && _bracketGraphBuilder is not null)
+        {
+            try
+            {
+                await _bracketNodeSync.SyncAsync(
+                    context.League, context.Season, stage, _bracketGraphBuilder.Build(bracket), bracket, ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    "[PandaScore] No se pudieron sincronizar los nodos de la llave del torneo {0}: {1}",
+                    context.TournamentId,
+                    ex.Message);
+            }
+        }
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -826,6 +849,23 @@ public class ProviderSyncService : IProviderSyncService
 
             var bracket = stage.HasBracket ? await _client.GetBracketAsync(tournament.Id, ct) : null;
             await PersistStageAsync(league, season, stage, matches, bracket, accumulator, ct);
+
+            // SPEC-028 Fase 2: siembra y refresca los nodos oficiales de la llave. Un fallo aquí no tumba el ciclo.
+            if (bracket is not null && _bracketNodeSync is not null && _bracketGraphBuilder is not null)
+            {
+                try
+                {
+                    await _bracketNodeSync.SyncAsync(
+                        league, season, stage, _bracketGraphBuilder.Build(bracket), bracket, ct);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(
+                        "[PandaScore] No se pudieron sincronizar los nodos de la llave del torneo {0}: {1}",
+                        tournament.Id,
+                        ex.Message);
+                }
+            }
         }
 
         // La serie queda anotada solo cuando todas sus etapas y jornadas se persistieron.
