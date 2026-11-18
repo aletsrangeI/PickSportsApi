@@ -32,6 +32,7 @@ public class BackgroundWorkersExtensionsTests
         Assert.True(HasWorker<EspnLiveScoreBackgroundWorker>(services));
         Assert.True(HasWorker<QuinielaReminderBackgroundWorker>(services));
         Assert.True(HasWorker<ProviderSyncBackgroundWorker>(services));
+        Assert.True(HasWorker<NotificationDigestBackgroundWorker>(services));
     }
 
     [Fact]
@@ -40,11 +41,13 @@ public class BackgroundWorkersExtensionsTests
         var services = Register(
             (BackgroundWorkersExtensions.EspnLiveScoreKey, "true"),
             (BackgroundWorkersExtensions.QuinielaReminderKey, "true"),
-            (BackgroundWorkersExtensions.ProviderSyncKey, "true"));
+            (BackgroundWorkersExtensions.ProviderSyncKey, "true"),
+            (BackgroundWorkersExtensions.NotificationDigestKey, "true"));
 
         Assert.True(HasWorker<EspnLiveScoreBackgroundWorker>(services));
         Assert.True(HasWorker<QuinielaReminderBackgroundWorker>(services));
         Assert.True(HasWorker<ProviderSyncBackgroundWorker>(services));
+        Assert.True(HasWorker<NotificationDigestBackgroundWorker>(services));
     }
 
     [Fact]
@@ -53,11 +56,13 @@ public class BackgroundWorkersExtensionsTests
         var services = Register(
             (BackgroundWorkersExtensions.EspnLiveScoreKey, "false"),
             (BackgroundWorkersExtensions.QuinielaReminderKey, "false"),
-            (BackgroundWorkersExtensions.ProviderSyncKey, "false"));
+            (BackgroundWorkersExtensions.ProviderSyncKey, "false"),
+            (BackgroundWorkersExtensions.NotificationDigestKey, "false"));
 
         Assert.False(HasWorker<EspnLiveScoreBackgroundWorker>(services));
         Assert.False(HasWorker<QuinielaReminderBackgroundWorker>(services));
         Assert.False(HasWorker<ProviderSyncBackgroundWorker>(services));
+        Assert.False(HasWorker<NotificationDigestBackgroundWorker>(services));
         Assert.DoesNotContain(services, d => d.ServiceType == typeof(IHostedService));
     }
 
@@ -67,11 +72,13 @@ public class BackgroundWorkersExtensionsTests
         var services = Register(
             (BackgroundWorkersExtensions.EspnLiveScoreKey, "true"),
             (BackgroundWorkersExtensions.QuinielaReminderKey, "false"),
-            (BackgroundWorkersExtensions.ProviderSyncKey, "false"));
+            (BackgroundWorkersExtensions.ProviderSyncKey, "false"),
+            (BackgroundWorkersExtensions.NotificationDigestKey, "false"));
 
         Assert.True(HasWorker<EspnLiveScoreBackgroundWorker>(services));
         Assert.False(HasWorker<QuinielaReminderBackgroundWorker>(services));
         Assert.False(HasWorker<ProviderSyncBackgroundWorker>(services));
+        Assert.False(HasWorker<NotificationDigestBackgroundWorker>(services));
     }
 
     [Fact]
@@ -82,6 +89,7 @@ public class BackgroundWorkersExtensionsTests
         Assert.True(HasWorker<EspnLiveScoreBackgroundWorker>(services));
         Assert.False(HasWorker<QuinielaReminderBackgroundWorker>(services));
         Assert.True(HasWorker<ProviderSyncBackgroundWorker>(services));
+        Assert.True(HasWorker<NotificationDigestBackgroundWorker>(services));
     }
 
     [Fact]
@@ -94,6 +102,7 @@ public class BackgroundWorkersExtensionsTests
         Assert.False(HasWorker<EspnLiveScoreBackgroundWorker>(services));
         Assert.False(HasWorker<QuinielaReminderBackgroundWorker>(services));
         Assert.True(HasWorker<ProviderSyncBackgroundWorker>(services));
+        Assert.True(HasWorker<NotificationDigestBackgroundWorker>(services));
     }
 
     [Fact]
@@ -104,6 +113,7 @@ public class BackgroundWorkersExtensionsTests
         Assert.True(HasWorker<EspnLiveScoreBackgroundWorker>(services));
         Assert.True(HasWorker<QuinielaReminderBackgroundWorker>(services));
         Assert.False(HasWorker<ProviderSyncBackgroundWorker>(services));
+        Assert.True(HasWorker<NotificationDigestBackgroundWorker>(services));
     }
 
     [Theory]
@@ -129,5 +139,57 @@ public class BackgroundWorkersExtensionsTests
         var services = Register((BackgroundWorkersExtensions.EspnLiveScoreKey, value));
 
         Assert.True(HasWorker<EspnLiveScoreBackgroundWorker>(services));
+    }
+
+    [Fact]
+    public void AddBackgroundWorkers_NotificationDigestKeyAbsent_RegistersDigestWorker()
+    {
+        // SPEC-030: clave ausente = encendido, con la misma semántica que el resto de los workers.
+        var services = Register(
+            (BackgroundWorkersExtensions.EspnLiveScoreKey, "false"),
+            (BackgroundWorkersExtensions.QuinielaReminderKey, "false"),
+            (BackgroundWorkersExtensions.ProviderSyncKey, "false"));
+
+        Assert.True(HasWorker<NotificationDigestBackgroundWorker>(services));
+        Assert.False(HasWorker<EspnLiveScoreBackgroundWorker>(services));
+        Assert.False(HasWorker<QuinielaReminderBackgroundWorker>(services));
+        Assert.False(HasWorker<ProviderSyncBackgroundWorker>(services));
+    }
+
+    [Fact]
+    public void AddBackgroundWorkers_NotificationDigestFalse_DoesNotRegisterDigestWorker()
+    {
+        var services = Register((BackgroundWorkersExtensions.NotificationDigestKey, "false"));
+
+        Assert.False(HasWorker<NotificationDigestBackgroundWorker>(services));
+        Assert.True(HasWorker<EspnLiveScoreBackgroundWorker>(services));
+        Assert.True(HasWorker<QuinielaReminderBackgroundWorker>(services));
+        Assert.True(HasWorker<ProviderSyncBackgroundWorker>(services));
+    }
+
+    [Theory]
+    [InlineData("no")]
+    [InlineData("0")]
+    [InlineData("off")]
+    [InlineData("quizas")]
+    public void AddBackgroundWorkers_DigestUnparseableValue_TurnsDigestWorkerOffInsteadOfFailingOpen(string value)
+    {
+        // Un valor presente que no se puede interpretar nunca debe dejar un worker corriendo contra datos reales.
+        var services = Register((BackgroundWorkersExtensions.NotificationDigestKey, value));
+
+        Assert.False(HasWorker<NotificationDigestBackgroundWorker>(services));
+        Assert.True(HasWorker<EspnLiveScoreBackgroundWorker>(services));
+        Assert.True(HasWorker<QuinielaReminderBackgroundWorker>(services));
+        Assert.True(HasWorker<ProviderSyncBackgroundWorker>(services));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void AddBackgroundWorkers_DigestBlankValue_IsTreatedAsAbsent(string value)
+    {
+        var services = Register((BackgroundWorkersExtensions.NotificationDigestKey, value));
+
+        Assert.True(HasWorker<NotificationDigestBackgroundWorker>(services));
     }
 }

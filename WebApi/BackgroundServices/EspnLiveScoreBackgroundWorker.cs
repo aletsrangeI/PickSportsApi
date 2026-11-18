@@ -1,7 +1,6 @@
 using Common;
 using Domain.Common;
 using Domain.Entities;
-using DTO.Notifications;
 using Interface.Persistence;
 using Interface.UseCases;
 using Interface.UseCases.Knockout;
@@ -55,10 +54,10 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
                 using var scope = _scopeFactory.CreateScope();
                 var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
                 var espnSync = scope.ServiceProvider.GetRequiredService<IEspnSyncService>();
-                var webPush = scope.ServiceProvider.GetRequiredService<IWebPushNotificationService>();
+                var dispatcher = scope.ServiceProvider.GetRequiredService<INotificationDispatcher>();
                 var scoringApp = scope.ServiceProvider.GetRequiredService<IScoringApplication>();
 
-                hasActiveLiveMatches = await ProcessAutomationCycleAsync(unitOfWork, espnSync, webPush, scoringApp, stoppingToken);
+                hasActiveLiveMatches = await ProcessAutomationCycleAsync(unitOfWork, espnSync, dispatcher, scoringApp, stoppingToken);
 
                 await SyncKnockoutLeaguesAsync(scope.ServiceProvider, unitOfWork, stoppingToken);
             }
@@ -151,7 +150,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
     public async Task<bool> ProcessAutomationCycleAsync(
         IUnitOfWork unitOfWork,
         IEspnSyncService espnSync,
-        IWebPushNotificationService webPush,
+        INotificationDispatcher dispatcher,
         IScoringApplication scoringApp,
         CancellationToken ct)
     {
@@ -219,7 +218,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
                     _logger.LogInformation("[EspnLiveWorker] Self-healing: Temporada '{0}' sin jornadas activas. Auto-publicando jornada {1} (ID={2}).",
                         season.Name, nextDraftWeek.WeekNumber, nextDraftWeek.Id);
                     var quinielas = await GetQuinielasForWeekAsync(nextDraftWeek, season, unitOfWork);
-                    await PublishNextWeekInternalAsync(nextDraftWeek, quinielas, unitOfWork, espnSync, webPush, ct, usesEspn);
+                    await PublishNextWeekInternalAsync(nextDraftWeek, quinielas, unitOfWork, espnSync, dispatcher, ct, usesEspn);
                     weeks.Add(nextDraftWeek);
                 }
             }
@@ -242,7 +241,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
 
                     if (shouldLock)
                     {
-                        await LockWeekAndAutofillAsync(week, season, unitOfWork, webPush, ct);
+                        await LockWeekAndAutofillAsync(week, season, unitOfWork, dispatcher, ct);
                     }
 
                     // B. Sincronización inteligente con ESPN:
@@ -285,7 +284,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
 
                     if (finishedMatches.Count > 0)
                     {
-                        await NotifyFinishedMatchesAsync(finishedMatches, week, season, unitOfWork, webPush, ct);
+                        await NotifyFinishedMatchesAsync(finishedMatches, week, season, unitOfWork, dispatcher, ct);
                     }
 
                     // D. Verificar si la jornada concluyó por completo (todos los partidos en "post" o "postponed")
@@ -296,7 +295,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
 
                     if (allFinished && week.Status == "LOCKED")
                     {
-                        await CloseAndScoreWeekAsync(week, season, unitOfWork, scoringApp, webPush, espnSync, ct, usesEspn);
+                        await CloseAndScoreWeekAsync(week, season, unitOfWork, scoringApp, dispatcher, espnSync, ct, usesEspn);
                     }
 
                     // Coleccionar partidos pendientes para calcular el tiempo óptimo de sueño
@@ -369,7 +368,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
         Week week,
         Season season,
         IUnitOfWork unitOfWork,
-        IWebPushNotificationService webPush,
+        INotificationDispatcher dispatcher,
         CancellationToken ct)
     {
         _logger.LogInformation("[EspnLiveWorker] Bloqueando jornada {0} (ID={1}) por inicio de partido.", week.WeekNumber, week.Id);
@@ -439,15 +438,18 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
                 _logger.LogInformation("[EspnLiveWorker] Quiniela ID={0}: se generaron {1} pronósticos por autollenado.", quiniela.Id, autofilledCount);
             }
 
-            // Notificación push a los miembros de la quiniela
-            var payload = new PushNotificationPayload(
-                Title: $"🔒 Jornada {week.WeekNumber} bloqueada",
-                Message: "¡Ha comenzado el primer partido! Los pronósticos están bloqueados y han sido revelados.",
-                Url: $"/fixtures?weekId={week.Id}",
-                Data: new { type = "week_locked", weekId = week.Id, weekNumber = week.WeekNumber }
-            );
+            // Notificación push a los miembros de la quiniela (SPEC-030: por el dispatcher, categoría Deadline).
+            // SPEC-030 (defecto 1): la clave lleva la quiniela porque este despacho recorre las quinielas
+            // una por una; si compartieran clave, el cierre avisado a una quiniela silenciaría a las demás.
+            var content = new NotificationContent(
+                NotificationCategories.Deadline,
+                $"DEADLINE_LOCKED:w{week.Id}:q{quiniela.Id}",
+                $"🔒 Jornada {week.WeekNumber} bloqueada",
+                "¡Ha comenzado el primer partido! Los pronósticos están bloqueados y han sido revelados.",
+                $"/fixtures?weekId={week.Id}",
+                new { type = "week_locked", weekId = week.Id, weekNumber = week.WeekNumber });
 
-            await webPush.SendNotificationToQuinielaAsync(quiniela.Id, payload, ct);
+            await dispatcher.DispatchBroadcastAsync(new NotificationBroadcast(new[] { quiniela.Id }, content), ct);
         }
     }
 
@@ -456,7 +458,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
         Week week,
         Season season,
         IUnitOfWork unitOfWork,
-        IWebPushNotificationService webPush,
+        INotificationDispatcher dispatcher,
         CancellationToken ct)
     {
         // SPEC-020: solo las quinielas a las que aplica la jornada (misma temporada, no archivadas)
@@ -530,11 +532,14 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
                         message = $"{winnerText}: {scoreDesc}.";
                     }
 
-                    var payload = new PushNotificationPayload(
-                        Title: title,
-                        Message: message,
-                        Url: $"/fixtures?weekId={week.Id}",
-                        Data: new
+                    // SPEC-030: resultado por usuario (categoría Result); bandeja/digest los decide el dispatcher.
+                    var content = new NotificationContent(
+                        NotificationCategories.Result,
+                        $"RESULT:m{match.Id}:q{quiniela.Id}",
+                        title,
+                        message,
+                        $"/fixtures?weekId={week.Id}",
+                        new
                         {
                             type = "match_finished",
                             matchId = match.Id,
@@ -542,11 +547,10 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
                             isHit,
                             winner = winnerAbbr,
                             score = scoreDesc
-                        }
-                    );
+                        });
 
-                    var sent = await webPush.SendNotificationToUserAsync(member.UserId, payload, ct);
-                    deliveredTotal += sent;
+                    var summary = await dispatcher.DispatchToUserAsync(new NotificationRequest(member.UserId, quiniela.Id, content), ct);
+                    deliveredTotal += summary.PushesDelivered;
                 }
 
                 // Registrar en PushNotificationLogs para garantizar idempotencia persistente ante reinicios o syncs
@@ -577,7 +581,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
         Season season,
         IUnitOfWork unitOfWork,
         IScoringApplication scoringApp,
-        IWebPushNotificationService webPush,
+        INotificationDispatcher dispatcher,
         IEspnSyncService espnSync,
         CancellationToken ct,
         bool usesEspn = true)
@@ -596,14 +600,18 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
             {
                 _logger.LogInformation("[EspnLiveWorker] Quiniela {0}: Calificación completada con éxito.", quiniela.Name);
 
-                var payload = new PushNotificationPayload(
-                    Title: $"🏆 ¡Jornada {week.WeekNumber} finalizada!",
-                    Message: "Se han calculado los resultados, galardones y la tabla de posiciones.",
-                    Url: "/standings",
-                    Data: new { type = "week_scored", weekId = week.Id, weekNumber = week.WeekNumber }
-                );
+                // SPEC-030: tabla de posiciones por broadcast (categoría Standings).
+                // (defecto 1) La clave lleva la quiniela: este despacho ocurre dentro del bucle por
+                // quiniela y una clave compartida dejaría sin tabla a las demás quinielas del usuario.
+                var content = new NotificationContent(
+                    NotificationCategories.Standings,
+                    $"STANDINGS:w{week.Id}:q{quiniela.Id}",
+                    $"🏆 ¡Jornada {week.WeekNumber} finalizada!",
+                    "Se han calculado los resultados, galardones y la tabla de posiciones.",
+                    "/standings",
+                    new { type = "week_scored", weekId = week.Id, weekNumber = week.WeekNumber });
 
-                await webPush.SendNotificationToQuinielaAsync(quiniela.Id, payload, ct);
+                await dispatcher.DispatchBroadcastAsync(new NotificationBroadcast(new[] { quiniela.Id }, content), ct);
             }
             else
             {
@@ -640,7 +648,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
                 }
                 else if (nextWeek != null && string.Equals(nextWeek.Status, "DRAFT", StringComparison.OrdinalIgnoreCase))
                 {
-                    await PublishNextWeekInternalAsync(nextWeek, quinielas, unitOfWork, espnSync, webPush, ct, usesEspn);
+                    await PublishNextWeekInternalAsync(nextWeek, quinielas, unitOfWork, espnSync, dispatcher, ct, usesEspn);
                 }
             }
             else
@@ -650,7 +658,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
 
                 if (nextWeek != null)
                 {
-                    await PublishNextWeekInternalAsync(nextWeek, quinielas, unitOfWork, espnSync, webPush, ct, usesEspn);
+                    await PublishNextWeekInternalAsync(nextWeek, quinielas, unitOfWork, espnSync, dispatcher, ct, usesEspn);
                 }
             }
         }
@@ -665,7 +673,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
         List<Quiniela> quinielas,
         IUnitOfWork unitOfWork,
         IEspnSyncService espnSync,
-        IWebPushNotificationService webPush,
+        INotificationDispatcher dispatcher,
         CancellationToken ct,
         bool usesEspn = true)
     {
@@ -707,17 +715,22 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
                 }
             }
 
-            // Notificar a las quinielas que la nueva jornada está disponible para pronósticos
-            foreach (var quiniela in quinielas)
+            // Notificar a las quinielas que la nueva jornada está disponible para pronósticos.
+            // SPEC-030: UN solo broadcast con todas las quinielas de la jornada; misma GroupKey que el
+            // recordatorio del lunes (WEEK_OPEN:w{weekId}) para consolidar, y el token {quinielas} se
+            // resuelve por usuario con los nombres de sus quinielas.
+            if (quinielas.Count > 0)
             {
-                var nextWeekPayload = new PushNotificationPayload(
-                    Title: $"🟢 ¡Jornada {nextWeek.WeekNumber} disponible!",
-                    Message: $"La jornada {nextWeek.WeekNumber} ya está abierta para ingresar pronósticos.",
-                    Url: $"/fixtures?weekId={nextWeek.Id}",
-                    Data: new { type = "week_published", weekId = nextWeek.Id, weekNumber = nextWeek.WeekNumber }
-                );
+                var content = new NotificationContent(
+                    NotificationCategories.WeekOpen,
+                    $"WEEK_OPEN:w{nextWeek.Id}",
+                    $"🟢 ¡Jornada {nextWeek.WeekNumber} disponible!",
+                    $"La jornada {nextWeek.WeekNumber} ya está abierta para ingresar pronósticos en {{quinielas}}.",
+                    $"/fixtures?weekId={nextWeek.Id}",
+                    new { type = "week_published", weekId = nextWeek.Id, weekNumber = nextWeek.WeekNumber });
 
-                await webPush.SendNotificationToQuinielaAsync(quiniela.Id, nextWeekPayload, ct);
+                await dispatcher.DispatchBroadcastAsync(
+                    new NotificationBroadcast(quinielas.Select(q => q.Id).ToList(), content), ct);
             }
         }
         catch (Exception pubEx)

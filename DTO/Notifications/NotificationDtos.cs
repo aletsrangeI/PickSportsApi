@@ -51,5 +51,6 @@ public record PushNotificationPayload(
     [property: JsonPropertyName("url")] string? Url = null,
     [property: JsonPropertyName("icon")] string? Icon = "/icon-192.png",
     [property: JsonPropertyName("badge")] string? Badge = "/icon-192.png",
-    [property: JsonPropertyName("data")] object? Data = null
+    [property: JsonPropertyName("data")] object? Data = null,
+    [property: JsonPropertyName("tag")] string? Tag = null
 );

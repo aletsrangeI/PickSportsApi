@@ -1,7 +1,7 @@
 using System.Text.Json;
+using Domain.Common;
 using Domain.Entities;
 using DTO.Challenges;
-using DTO.Notifications;
 using DTO.Scoring;
 using Interface.Persistence;
 using Interface.UseCases;
@@ -30,7 +30,7 @@ public class ChallengeApplication : IChallengeApplication
     private readonly IUnitOfWork _unitOfWork;
     private readonly ChallengeScoringEngine _challengeScoringEngine;
     private readonly ScoringEngine _scoringEngine;
-    private readonly IWebPushNotificationService? _webPushService;
+    private readonly INotificationDispatcher? _dispatcher;
     // Notificaciones Web Push activas para retos y duelos
     private readonly bool _enableChallengePushNotifications = true;
 
@@ -38,12 +38,12 @@ public class ChallengeApplication : IChallengeApplication
         IUnitOfWork unitOfWork,
         ChallengeScoringEngine? challengeScoringEngine = null,
         ScoringEngine? scoringEngine = null,
-        IWebPushNotificationService? webPushService = null)
+        INotificationDispatcher? dispatcher = null)
     {
         _unitOfWork = unitOfWork;
         _challengeScoringEngine = challengeScoringEngine ?? new ChallengeScoringEngine();
         _scoringEngine = scoringEngine ?? new ScoringEngine();
-        _webPushService = webPushService;
+        _dispatcher = dispatcher;
     }
 
     public async Task<List<ChallengeDto>> GetChallengesByWeekAsync(
@@ -324,8 +324,8 @@ public class ChallengeApplication : IChallengeApplication
         await _unitOfWork.Challenges.InsertAsync(challenge);
         await _unitOfWork.Save(ct);
 
-        // Enviar notificación Web Push a los miembros invitados (desactivado en pre-lanzamiento)
-        if (_webPushService != null && _enableChallengePushNotifications)
+        // Notificar a los miembros invitados por la puerta de politica (SPEC-030, plan 3: SOCIAL)
+        if (_dispatcher != null && _enableChallengePushNotifications)
         {
             try
             {
@@ -336,22 +336,24 @@ public class ChallengeApplication : IChallengeApplication
                     .Distinct()
                     .ToList();
 
-                if (invitedUserIds.Any())
+                foreach (var invitedUserId in invitedUserIds)
                 {
-                    var payload = new PushNotificationPayload(
-                        Title: $"⚔️ ¡Nuevo Reto en {quiniela.Name}!",
-                        Message: $"{creator.Alias} te lanzó un reto en la {week.Name}: \"{challenge.StakesDescription}\". Toca para aceptar o pasar antes del cierre.",
-                        Url: $"/standings?tab=challenges&challengeId={challenge.Id}",
-                        Data: new
-                        {
-                            type = "challenge_invited",
-                            quinielaId,
-                            weekId,
-                            challengeId = challenge.Id
-                        }
-                    );
-
-                    await _webPushService.SendNotificationToUsersAsync(invitedUserIds, payload, ct);
+                    await _dispatcher.DispatchToUserAsync(new NotificationRequest(
+                        invitedUserId,
+                        quinielaId,
+                        new NotificationContent(
+                            NotificationCategories.Social,
+                            $"SOCIAL:challenge:{challenge.Id}:invited",
+                            $"⚔️ ¡Nuevo Reto en {quiniela.Name}!",
+                            $"{creator.Alias} te lanzó un reto en la {week.Name}: \"{challenge.StakesDescription}\". Toca para aceptar o pasar antes del cierre.",
+                            $"/standings?tab=challenges&challengeId={challenge.Id}",
+                            new
+                            {
+                                type = "challenge_invited",
+                                quinielaId,
+                                weekId,
+                                challengeId = challenge.Id
+                            })), ct);
                 }
             }
             catch
@@ -520,8 +522,8 @@ public class ChallengeApplication : IChallengeApplication
         var members = (await _unitOfWork.QuinielaMembers.GetMembersAsync(quinielaId))?.ToList() ?? new List<QuinielaMember>();
         var memberMap = members.ToDictionary(m => m.Id);
 
-        // Enviar notificación Web Push al creador del reto (desactivado en pre-lanzamiento)
-        if (_webPushService != null && _enableChallengePushNotifications)
+        // Notificar al creador del reto por la puerta de politica (SPEC-030, plan 3: SOCIAL)
+        if (_dispatcher != null && _enableChallengePushNotifications)
         {
             try
             {
@@ -532,20 +534,22 @@ public class ChallengeApplication : IChallengeApplication
                         ? $"🔥 {membership.Alias} aceptó tu reto para la {week.Name}."
                         : $"👀 {membership.Alias} prefirió pasar de tu reto para la {week.Name}.";
 
-                    var payload = new PushNotificationPayload(
-                        Title: action == "ACCEPT" ? "⚔️ ¡Reto Aceptado!" : "👀 Respuesta a tu Reto",
-                        Message: pushMessage,
-                        Url: $"/standings?tab=challenges&challengeId={challenge.Id}",
-                        Data: new
-                        {
-                            type = action == "ACCEPT" ? "challenge_accepted" : "challenge_declined",
-                            quinielaId,
-                            weekId = week.Id,
-                            challengeId = challenge.Id
-                        }
-                    );
-
-                    await _webPushService.SendNotificationToUserAsync(creatorMember.UserId, payload, ct);
+                    await _dispatcher.DispatchToUserAsync(new NotificationRequest(
+                        creatorMember.UserId,
+                        quinielaId,
+                        new NotificationContent(
+                            NotificationCategories.Social,
+                            $"SOCIAL:challenge:{challenge.Id}:reply:{membership.Id}",
+                            action == "ACCEPT" ? "⚔️ ¡Reto Aceptado!" : "👀 Respuesta a tu Reto",
+                            pushMessage,
+                            $"/standings?tab=challenges&challengeId={challenge.Id}",
+                            new
+                            {
+                                type = action == "ACCEPT" ? "challenge_accepted" : "challenge_declined",
+                                quinielaId,
+                                weekId = week.Id,
+                                challengeId = challenge.Id
+                            })), ct);
                 }
             }
             catch

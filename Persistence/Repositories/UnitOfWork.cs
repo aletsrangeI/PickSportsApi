@@ -39,6 +39,9 @@ public class UnitOfWork : IUnitOfWork
         UserSessions = new UserSessionRepository(_dbContext);
         Stages = new CompetitionStageRepository(_dbContext);
         ProviderSyncStates = new ProviderSyncStateRepository(_dbContext);
+        NotificationPreferences = new NotificationPreferenceRepository(_dbContext);
+        QuinielaNotificationSettings = new QuinielaNotificationSettingRepository(_dbContext);
+        NotificationInbox = new NotificationInboxRepository(_dbContext);
     }
 
     public IUserRepository Users { get; }
@@ -65,6 +68,11 @@ public class UnitOfWork : IUnitOfWork
     public IDuelRepository Duels { get; }
     public ICompetitionStageRepository Stages { get; }
     public IProviderSyncStateRepository ProviderSyncStates { get; }
+
+    // SPEC-030: politica de notificaciones
+    public INotificationPreferenceRepository NotificationPreferences { get; }
+    public IQuinielaNotificationSettingRepository QuinielaNotificationSettings { get; }
+    public INotificationInboxRepository NotificationInbox { get; }
     public ICatalogoRepository Catalogos { get; }
     public IContenidoCatalogoRepository ContenidoCatalogos { get; }
     public IFormFieldRepository FormFields { get; }

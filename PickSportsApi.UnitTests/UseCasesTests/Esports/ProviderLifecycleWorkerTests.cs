@@ -1,7 +1,6 @@
 using Common;
 using Domain.Common;
 using Domain.Entities;
-using DTO.Notifications;
 using DTO.Scoring;
 using FluentAssertions;
 using Interface.Persistence;
@@ -19,7 +18,7 @@ public class ProviderLifecycleWorkerTests
 {
     private readonly Mock<IUnitOfWork> _mockUow = new();
     private readonly Mock<IEspnSyncService> _mockEspnSync = new();
-    private readonly Mock<IWebPushNotificationService> _mockWebPush = new();
+    private readonly Mock<INotificationDispatcher> _mockDispatcher = new();
     private readonly Mock<IScoringApplication> _mockScoringApp = new();
     private readonly Mock<IAppLogger<EspnLiveScoreBackgroundWorker>> _mockLogger = new();
     private readonly Mock<IServiceScopeFactory> _mockScopeFactory = new();
@@ -47,6 +46,14 @@ public class ProviderLifecycleWorkerTests
         _mockUow.Setup(u => u.QuinielaMembers).Returns(_mockMembers.Object);
         _mockUow.Setup(u => u.Picks).Returns(_mockPicks.Object);
         _mockUow.Setup(u => u.PushNotificationLogs).Returns(_mockPushNotificationLogs.Object);
+
+        // SPEC-030: los envíos pasan por el dispatcher; por defecto devuelve un resumen con 1 entrega.
+        _mockDispatcher
+            .Setup(d => d.DispatchBroadcastAsync(It.IsAny<NotificationBroadcast>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DispatchSummary(1, 1, 0, 0, 1));
+        _mockDispatcher
+            .Setup(d => d.DispatchToUserAsync(It.IsAny<NotificationRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DispatchSummary(1, 1, 0, 0, 1));
     }
 
     private EspnLiveScoreBackgroundWorker CreateWorker() =>
@@ -79,7 +86,7 @@ public class ProviderLifecycleWorkerTests
         _mockQuinielas.Setup(q => q.GetByLeagueIdAsync(20)).ReturnsAsync(new List<Quiniela> { quiniela });
 
         // Act
-        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockWebPush.Object, _mockScoringApp.Object, default);
+        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockDispatcher.Object, _mockScoringApp.Object, default);
 
         // Assert
         week2Knockout.Status.Should().Be("DRAFT");
@@ -90,9 +97,13 @@ public class ProviderLifecycleWorkerTests
 
         _mockWeeks.Verify(w => w.UpdateAsync(week3Regular), Times.Once);
         _mockWeeks.Verify(w => w.UpdateAsync(week2Knockout), Times.Never);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
-            50,
-            It.Is<PushNotificationPayload>(p => p.Title.Contains("disponible") && p.Message.Contains("3")),
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.QuinielaIds.SequenceEqual(new[] { 50 }) &&
+                b.Content.Category == NotificationCategories.WeekOpen &&
+                b.Content.GroupKey == "WEEK_OPEN:w3" &&
+                b.Content.Title.Contains("disponible") &&
+                b.Content.Message.Contains("3")),
             default), Times.Once);
     }
 
@@ -139,7 +150,7 @@ public class ProviderLifecycleWorkerTests
             .ReturnsAsync(new Response<ScoreWeekResultDto> { isSuccess = true });
 
         // Act
-        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockWebPush.Object, _mockScoringApp.Object, default);
+        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockDispatcher.Object, _mockScoringApp.Object, default);
 
         // Assert
         weekLocked.Status.Should().Be("SCORED");
@@ -191,7 +202,7 @@ public class ProviderLifecycleWorkerTests
         _mockPicks.Setup(p => p.GetAllPicksForWeekAsync(50, 10)).ReturnsAsync(new List<Pick>());
 
         // Act
-        var hasActive = await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockWebPush.Object, _mockScoringApp.Object, default);
+        var hasActive = await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockDispatcher.Object, _mockScoringApp.Object, default);
 
         // Assert
         hasActive.Should().BeTrue();
@@ -203,9 +214,12 @@ public class ProviderLifecycleWorkerTests
             pick.MatchId == 1001 &&
             pick.IsAutoFilled &&
             (pick.PickAbbr == "T1" || pick.PickAbbr == "GEN"))), Times.Once);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
-            50,
-            It.Is<PushNotificationPayload>(p => p.Title.Contains("bloqueada")),
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.QuinielaIds.SequenceEqual(new[] { 50 }) &&
+                b.Content.Category == NotificationCategories.Deadline &&
+                b.Content.GroupKey == "DEADLINE_LOCKED:w10:q50" &&
+                b.Content.Title.Contains("bloqueada")),
             default), Times.Once);
         _mockEspnSync.VerifyNoOtherCalls();
     }
@@ -233,16 +247,19 @@ public class ProviderLifecycleWorkerTests
             .ReturnsAsync(new Response<ScoreWeekResultDto> { isSuccess = true });
 
         // Act
-        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockWebPush.Object, _mockScoringApp.Object, default);
+        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockDispatcher.Object, _mockScoringApp.Object, default);
 
         // Assert
         week.Status.Should().Be("SCORED");
         week.ScoredAt.Should().NotBeNull();
         _mockScoringApp.Verify(s => s.ScoreWeekAsync(50, 10, 999), Times.Once);
         _mockWeeks.Verify(w => w.UpdateAsync(week), Times.Once);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
-            50,
-            It.Is<PushNotificationPayload>(p => p.Title.Contains("finalizada")),
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.QuinielaIds.SequenceEqual(new[] { 50 }) &&
+                b.Content.Category == NotificationCategories.Standings &&
+                b.Content.GroupKey == "STANDINGS:w10:q50" &&
+                b.Content.Title.Contains("finalizada")),
             default), Times.Once);
         _mockEspnSync.VerifyNoOtherCalls();
     }
@@ -290,7 +307,7 @@ public class ProviderLifecycleWorkerTests
         _mockQuinielas.Setup(q => q.GetByLeagueIdAsync(20)).ReturnsAsync(new List<Quiniela> { quiniela });
 
         // Act
-        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockWebPush.Object, _mockScoringApp.Object, default);
+        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockDispatcher.Object, _mockScoringApp.Object, default);
 
         // Assert
         publishedKnockout.Status.Should().Be("PUBLISHED");
@@ -300,7 +317,7 @@ public class ProviderLifecycleWorkerTests
 
         _mockPicks.Verify(p => p.InsertAsync(It.IsAny<Pick>()), Times.Never);
         _mockScoringApp.Verify(s => s.ScoreWeekAsync(It.IsAny<int>(), It.IsAny<int>(), It.IsAny<int>()), Times.Never);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), default), Times.Never);
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(It.IsAny<NotificationBroadcast>(), default), Times.Never);
         _mockEspnSync.VerifyNoOtherCalls();
     }
 
@@ -324,13 +341,13 @@ public class ProviderLifecycleWorkerTests
         _mockQuinielas.Setup(q => q.GetByLeagueIdAsync(20)).ReturnsAsync(new List<Quiniela> { quiniela });
 
         // Act
-        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockWebPush.Object, _mockScoringApp.Object, default);
+        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockDispatcher.Object, _mockScoringApp.Object, default);
 
         // Assert
         week2EmptyDraft.Status.Should().Be("DRAFT");
         week2EmptyDraft.PublishedAt.Should().BeNull();
         _mockWeeks.Verify(w => w.UpdateAsync(week2EmptyDraft), Times.Never);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), default), Times.Never);
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(It.IsAny<NotificationBroadcast>(), default), Times.Never);
         _mockEspnSync.VerifyNoOtherCalls();
     }
 
@@ -352,7 +369,7 @@ public class ProviderLifecycleWorkerTests
         _mockQuinielas.Setup(q => q.GetByLeagueIdAsync(10)).ReturnsAsync(new List<Quiniela> { quiniela });
 
         // Act
-        var hasActive = await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockWebPush.Object, _mockScoringApp.Object, default);
+        var hasActive = await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockDispatcher.Object, _mockScoringApp.Object, default);
 
         // Assert
         hasActive.Should().BeTrue();
@@ -385,7 +402,7 @@ public class ProviderLifecycleWorkerTests
         _mockQuinielas.Setup(q => q.GetByLeagueIdAsync(20)).ReturnsAsync(new List<Quiniela> { quiniela });
 
         // Act
-        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockWebPush.Object, _mockScoringApp.Object, default);
+        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockDispatcher.Object, _mockScoringApp.Object, default);
 
         // Assert
         week2EmptyDraft.Status.Should().Be("DRAFT");
@@ -396,9 +413,13 @@ public class ProviderLifecycleWorkerTests
 
         _mockWeeks.Verify(w => w.UpdateAsync(week3DraftWithMatch), Times.Once);
         _mockWeeks.Verify(w => w.UpdateAsync(week2EmptyDraft), Times.Never);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
-            50,
-            It.Is<PushNotificationPayload>(p => p.Title.Contains("disponible") && p.Message.Contains("3")),
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.QuinielaIds.SequenceEqual(new[] { 50 }) &&
+                b.Content.Category == NotificationCategories.WeekOpen &&
+                b.Content.GroupKey == "WEEK_OPEN:w3" &&
+                b.Content.Title.Contains("disponible") &&
+                b.Content.Message.Contains("3")),
             default), Times.Once);
         _mockEspnSync.VerifyNoOtherCalls();
     }
@@ -426,7 +447,7 @@ public class ProviderLifecycleWorkerTests
         _mockQuinielas.Setup(q => q.GetByLeagueIdAsync(20)).ReturnsAsync(new List<Quiniela> { quiniela });
 
         // Act
-        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockWebPush.Object, _mockScoringApp.Object, default);
+        await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockDispatcher.Object, _mockScoringApp.Object, default);
 
         // Assert
         week2EmptyDraft.Status.Should().Be("DRAFT");
@@ -434,7 +455,7 @@ public class ProviderLifecycleWorkerTests
         week3EmptyDraft.Status.Should().Be("DRAFT");
         week3EmptyDraft.PublishedAt.Should().BeNull();
         _mockWeeks.Verify(w => w.UpdateAsync(It.IsAny<Week>()), Times.Never);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), default), Times.Never);
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(It.IsAny<NotificationBroadcast>(), default), Times.Never);
         _mockEspnSync.VerifyNoOtherCalls();
     }
 

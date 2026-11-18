@@ -1,6 +1,6 @@
+using Domain.Common;
 using Domain.Entities;
 using DTO.Challenges;
-using DTO.Notifications;
 using FluentAssertions;
 using Interface.Persistence;
 using Interface.UseCases;
@@ -34,7 +34,8 @@ public class ChallengeApplicationTests
     private readonly Mock<IQuinielaMemberRepository> _memberRepoMock;
     private readonly Mock<IPickRepository> _pickRepoMock;
     private readonly Mock<IWeeklyAwardRepository> _awardRepoMock;
-    private readonly Mock<IWebPushNotificationService> _webPushMock;
+    private readonly Mock<INotificationDispatcher> _dispatcherMock;
+    private readonly List<NotificationRequest> _dispatchedRequests = new();
     private readonly ChallengeApplication _challengeApplication;
 
     private readonly List<QuinielaMember> _members;
@@ -49,7 +50,7 @@ public class ChallengeApplicationTests
         _memberRepoMock = new Mock<IQuinielaMemberRepository>();
         _pickRepoMock = new Mock<IPickRepository>();
         _awardRepoMock = new Mock<IWeeklyAwardRepository>();
-        _webPushMock = new Mock<IWebPushNotificationService>();
+        _dispatcherMock = new Mock<INotificationDispatcher>();
 
         _unitOfWorkMock.Setup(u => u.Challenges).Returns(_challengeRepoMock.Object);
         _unitOfWorkMock.Setup(u => u.Weeks).Returns(_weekRepoMock.Object);
@@ -84,9 +85,14 @@ public class ChallengeApplicationTests
         _challengeRepoMock.Setup(r => r.GetChallengesByWeekAsync(QuinielaId, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<QuinielaChallenge>());
 
+        _dispatcherMock
+            .Setup(d => d.DispatchToUserAsync(It.IsAny<NotificationRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<NotificationRequest, CancellationToken>((request, _) => _dispatchedRequests.Add(request))
+            .ReturnsAsync(new DispatchSummary(1, 1, 0, 0, 1));
+
         _challengeApplication = new ChallengeApplication(
             _unitOfWorkMock.Object,
-            webPushService: _webPushMock.Object);
+            dispatcher: _dispatcherMock.Object);
     }
 
     #region Helpers
@@ -168,7 +174,11 @@ public class ChallengeApplicationTests
 
         QuinielaChallenge? inserted = null;
         _challengeRepoMock.Setup(r => r.InsertAsync(It.IsAny<QuinielaChallenge>()))
-            .Callback<QuinielaChallenge>(c => inserted = c)
+            .Callback<QuinielaChallenge>(c =>
+            {
+                c.Id = ChallengeId; // como EF: el id lo asigna la base al insertar
+                inserted = c;
+            })
             .ReturnsAsync(true);
 
         var dto = new CreateChallengeDto
@@ -205,21 +215,35 @@ public class ChallengeApplicationTests
         result.Participants.First().IsCreator.Should().BeTrue();
 
         _unitOfWorkMock.Verify(u => u.Save(It.IsAny<CancellationToken>()), Times.Once);
-        _webPushMock.Verify(w => w.SendNotificationToUsersAsync(
-                It.Is<IEnumerable<int>>(ids => ids.OrderBy(i => i).SequenceEqual(new[] { RivalUserId, ThirdUserId })),
-                It.Is<PushNotificationPayload>(p => p.Title.Contains("Nuevo Reto") && p.Message.Contains("ElRetador")),
+
+        // SPEC-030: un despacho SOCIAL por cada invitado, con GroupKey de consolidacion por reto.
+        _dispatchedRequests.Should().HaveCount(2);
+        _dispatchedRequests.Select(r => r.UserId).Should().BeEquivalentTo(new[] { RivalUserId, ThirdUserId });
+        _dispatchedRequests.Should().OnlyContain(r => r.QuinielaId == QuinielaId);
+        _dispatchedRequests.Should().OnlyContain(r => r.Content.Category == NotificationCategories.Social);
+        _dispatchedRequests.Should().OnlyContain(r => r.Content.GroupKey == $"SOCIAL:challenge:{ChallengeId}:invited");
+        _dispatchedRequests.Should().OnlyContain(r =>
+            r.Content.Title.Contains("Nuevo Reto") &&
+            r.Content.Message.Contains("ElRetador") &&
+            r.Content.Url == $"/standings?tab=challenges&challengeId={ChallengeId}");
+        _dispatcherMock.Verify(d => d.DispatchToUserAsync(
+                It.Is<NotificationRequest>(r => r.UserId == RivalUserId),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+        _dispatcherMock.Verify(d => d.DispatchToUserAsync(
+                It.Is<NotificationRequest>(r => r.UserId == ThirdUserId),
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
     [Fact]
-    public async Task CreateChallengeAsync_WebPushThrows_StillReturnsCreatedChallenge()
+    public async Task CreateChallengeAsync_DispatcherThrows_StillReturnsCreatedChallenge()
     {
         // Arrange
         var week = BuildOpenWeek();
         SetupWeek(week, BuildMatch());
         _challengeRepoMock.Setup(r => r.InsertAsync(It.IsAny<QuinielaChallenge>())).ReturnsAsync(true);
-        _webPushMock.Setup(w => w.SendNotificationToUsersAsync(It.IsAny<IEnumerable<int>>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
+        _dispatcherMock.Setup(d => d.DispatchToUserAsync(It.IsAny<NotificationRequest>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException("Push caído"));
 
         var dto = new CreateChallengeDto
@@ -263,7 +287,7 @@ public class ChallengeApplicationTests
         // Assert
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*bloqueada*");
         _challengeRepoMock.Verify(r => r.InsertAsync(It.IsAny<QuinielaChallenge>()), Times.Never);
-        _webPushMock.Verify(w => w.SendNotificationToUsersAsync(It.IsAny<IEnumerable<int>>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()), Times.Never);
+        _dispatcherMock.Verify(d => d.DispatchToUserAsync(It.IsAny<NotificationRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -412,11 +436,16 @@ public class ChallengeApplicationTests
 
         _challengeRepoMock.Verify(r => r.UpdateAsync(challenge), Times.Once);
         _unitOfWorkMock.Verify(u => u.Save(It.IsAny<CancellationToken>()), Times.Once);
-        _webPushMock.Verify(w => w.SendNotificationToUserAsync(
-                CreatorUserId,
-                It.Is<PushNotificationPayload>(p => p.Title.Contains("Reto Aceptado") && p.Message.Contains("ElRival")),
-                It.IsAny<CancellationToken>()),
-            Times.Once);
+
+        // SPEC-030: la respuesta al creador es un despacho SOCIAL con GroupKey por membresia que responde.
+        _dispatchedRequests.Should().ContainSingle();
+        var reply = _dispatchedRequests[0];
+        reply.UserId.Should().Be(CreatorUserId);
+        reply.QuinielaId.Should().Be(QuinielaId);
+        reply.Content.Category.Should().Be(NotificationCategories.Social);
+        reply.Content.GroupKey.Should().Be($"SOCIAL:challenge:{ChallengeId}:reply:{RivalMemberId}");
+        reply.Content.Title.Contains("Reto Aceptado").Should().BeTrue();
+        reply.Content.Message.Contains("ElRival").Should().BeTrue();
     }
 
     [Fact]
@@ -444,11 +473,15 @@ public class ChallengeApplicationTests
         result.Participants.Single(p => p.MemberId == RivalMemberId).Status.Should().Be("DECLINED");
 
         _unitOfWorkMock.Verify(u => u.Save(It.IsAny<CancellationToken>()), Times.Once);
-        _webPushMock.Verify(w => w.SendNotificationToUserAsync(
-                CreatorUserId,
-                It.Is<PushNotificationPayload>(p => p.Title.Contains("Respuesta a tu Reto")),
-                It.IsAny<CancellationToken>()),
-            Times.Once);
+
+        // SPEC-030: misma GroupKey de respuesta (la membresia que responde es la misma), titulo de rechazo.
+        _dispatchedRequests.Should().ContainSingle();
+        var reply = _dispatchedRequests[0];
+        reply.UserId.Should().Be(CreatorUserId);
+        reply.Content.Category.Should().Be(NotificationCategories.Social);
+        reply.Content.GroupKey.Should().Be($"SOCIAL:challenge:{ChallengeId}:reply:{RivalMemberId}");
+        reply.Content.Title.Contains("Respuesta a tu Reto").Should().BeTrue();
+        reply.Content.Message.Contains("ElRival").Should().BeTrue();
     }
 
     [Fact]

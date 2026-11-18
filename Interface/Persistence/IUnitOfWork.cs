@@ -27,6 +27,11 @@ public interface IUnitOfWork : IDisposable
     ICompetitionStageRepository Stages { get; }
     IProviderSyncStateRepository ProviderSyncStates { get; }
 
+    // SPEC-030: politica de notificaciones
+    INotificationPreferenceRepository NotificationPreferences { get; }
+    IQuinielaNotificationSettingRepository QuinielaNotificationSettings { get; }
+    INotificationInboxRepository NotificationInbox { get; }
+
     // Dynamic Form Repositories
     ICatalogoRepository Catalogos { get; }
     IContenidoCatalogoRepository ContenidoCatalogos { get; }
