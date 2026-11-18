@@ -135,6 +135,14 @@ public static class ConfigureServices
 
         if (int.TryParse(section?["PerPage"], out var perPage) && perPage > 0) options.PerPage = perPage;
 
+        // Ventana del descubrimiento diario (SPEC-028, ola 13): cualquier entero mayor o igual a 0 vale;
+        // si el valor falta, no es numérico o es negativo se quedan los predeterminados de la clase.
+        if (int.TryParse(section?["DiscoveryLookbackDays"], out var lookbackDays) && lookbackDays >= 0)
+            options.DiscoveryLookbackDays = lookbackDays;
+
+        if (int.TryParse(section?["DiscoveryLookaheadDays"], out var lookaheadDays) && lookaheadDays >= 0)
+            options.DiscoveryLookaheadDays = lookaheadDays;
+
         return options;
     }
 

@@ -19,4 +19,16 @@ public class PandaScoreOptions
 
     /// <summary>Cantidad de elementos por página en solicitudes paginadas.</summary>
     public int PerPage { get; set; } = 100;
+
+    /// <summary>
+    /// Días hacia atrás que el descubrimiento diario acepta para series ya terminadas. Sirve para cargar
+    /// una serie pasada a mano (validación o recuperación de datos) sin tocar el código.
+    /// </summary>
+    public int DiscoveryLookbackDays { get; set; } = 3;
+
+    /// <summary>
+    /// Días hacia adelante que el descubrimiento diario acepta para series aún no empezadas. En temporada
+    /// baja ampliarlo permite que la próxima serie entre en la ventana.
+    /// </summary>
+    public int DiscoveryLookaheadDays { get; set; } = 60;
 }

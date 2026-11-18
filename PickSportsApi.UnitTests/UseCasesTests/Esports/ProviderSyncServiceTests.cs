@@ -5,7 +5,11 @@ using DTO.Providers;
 using FluentAssertions;
 using Interface.Persistence;
 using Interface.Providers;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Moq;
+using UseCases;
 using UseCases.Esports;
 using Xunit;
 using DbMatch = Domain.Entities.Match;
@@ -922,6 +926,75 @@ public class ProviderSyncServiceTests
         _mockSeasons.Verify(s => s.UpdateAsync(terminada), Times.Once);
     }
 
+    // ── 13c. Ventana de descubrimiento configurable (SPEC-028, ola 13) ───────
+
+    [Fact]
+    public async Task DiscoverNewSeriesAsync_SerieTerminadaHaceDiezDias_NoEntraConLosPredeterminadosYSiConTreintaDeRetrospectiva()
+    {
+        // Arrange: cerró hace 10 días, fuera de los 3 días predeterminados.
+        var serie = new ProviderSerieDto(
+            ProviderSerieId,
+            ProviderLeagueId,
+            "Spring 2026",
+            2026,
+            "Spring",
+            DateTime.UtcNow.AddDays(-40),
+            DateTime.UtcNow.AddDays(-10));
+        ArrangeLeagueWithSeries(serie);
+
+        // Act
+        var conPredeterminados = await CreateService().DiscoverNewSeriesAsync();
+        var conTreintaDias = await CreateService(WindowOptions(lookbackDays: 30)).DiscoverNewSeriesAsync();
+
+        // Assert: la serie solo se descubre cuando la retrospectiva configurada la alcanza.
+        conPredeterminados.Should().Be(0);
+        conTreintaDias.Should().Be(1);
+        _mockSeasons.Verify(s => s.InsertAsync(It.IsAny<Season>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task DiscoverNewSeriesAsync_SerieQueEmpiezaEnNoventaDias_NoEntraConSesentaDeAnticipacionYSiConCientoVeinte()
+    {
+        // Arrange: arranca en 90 días, fuera de los 60 predeterminados.
+        var serie = new ProviderSerieDto(
+            ProviderSerieId,
+            ProviderLeagueId,
+            "Worlds 2027",
+            2027,
+            "Worlds",
+            DateTime.UtcNow.AddDays(90),
+            DateTime.UtcNow.AddDays(120));
+        ArrangeLeagueWithSeries(serie);
+
+        // Act
+        var conPredeterminados = await CreateService().DiscoverNewSeriesAsync();
+        var conCientoVeinteDias = await CreateService(WindowOptions(lookaheadDays: 120)).DiscoverNewSeriesAsync();
+
+        // Assert
+        conPredeterminados.Should().Be(0);
+        conCientoVeinteDias.Should().Be(1);
+        _mockSeasons.Verify(s => s.InsertAsync(It.IsAny<Season>()), Times.Once);
+    }
+
+    [Fact]
+    public void BuildPandaScoreOptions_ConVentanaValida_LaRespetaYDescartaNegativosYNoNumericos()
+    {
+        // Act
+        var validas = ResolvePandaScoreOptions(
+            ("PandaScore:DiscoveryLookbackDays", "30"),
+            ("PandaScore:DiscoveryLookaheadDays", "120"));
+
+        var invalidas = ResolvePandaScoreOptions(
+            ("PandaScore:DiscoveryLookbackDays", "-5"),
+            ("PandaScore:DiscoveryLookaheadDays", "muchos"));
+
+        // Assert: un valor válido manda; uno negativo o no numérico deja el predeterminado.
+        validas.DiscoveryLookbackDays.Should().Be(30);
+        validas.DiscoveryLookaheadDays.Should().Be(120);
+        invalidas.DiscoveryLookbackDays.Should().Be(3);
+        invalidas.DiscoveryLookaheadDays.Should().Be(60);
+    }
+
     // ── 14. Jornadas vacías (C8) ──────────────────────────────────────────────
 
     [Fact]
@@ -1372,13 +1445,40 @@ public class ProviderSyncServiceTests
     // ARRANGE
     // ═══════════════════════════════════════════════════════════════════════════
 
-    private ProviderSyncService CreateService() => new(
+    private ProviderSyncService CreateService(IOptions<PandaScoreOptions>? options = null) => new(
         _mockUnitOfWork.Object,
         _mockClient.Object,
         _mockClassifier.Object,
         _mockWeekBuilder.Object,
         _mockStatusMapper.Object,
-        _mockLogger.Object);
+        _mockLogger.Object,
+        options);
+
+    /// <summary>Opciones con solo la ventana de descubrimiento cambiada (el resto, predeterminado).</summary>
+    private static IOptions<PandaScoreOptions> WindowOptions(int lookbackDays = 3, int lookaheadDays = 60) =>
+        Options.Create(new PandaScoreOptions
+        {
+            DiscoveryLookbackDays = lookbackDays,
+            DiscoveryLookaheadDays = lookaheadDays
+        });
+
+    /// <summary>
+    /// Opciones reales armadas por <c>AddApplicationServices</c> desde una configuración en memoria:
+    /// es la única forma de probar <c>BuildPandaScoreOptions</c> sin abrirla al público.
+    /// </summary>
+    private static PandaScoreOptions ResolvePandaScoreOptions(params (string Key, string Value)[] values)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(values.ToDictionary(v => v.Key, v => (string?)v.Value))
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddApplicationServices();
+
+        using var provider = services.BuildServiceProvider();
+        return provider.GetRequiredService<PandaScoreOptions>();
+    }
 
     private ProviderSyncState ArrangeState(DateTime? cutoff = null)
     {
@@ -1480,6 +1580,29 @@ public class ProviderSyncServiceTests
         _mockClient.Setup(c => c.GetLeagueSeriesAsync(ProviderLeagueId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<ProviderSerieDto>());
         _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(seasons);
+    }
+
+    /// <summary>Liga de proveedor cuyo catálogo trae una única serie y ninguna temporada registrada.</summary>
+    private void ArrangeLeagueWithSeries(ProviderSerieDto serie)
+    {
+        var league = new League
+        {
+            Id = LeagueId,
+            Name = "LEC",
+            Provider = ProviderSyncService.Provider,
+            ProviderLeagueId = ProviderLeagueId,
+            EspnApiPath = "",
+            Active = true
+        };
+
+        _mockLeagues.Setup(l => l.GetActiveLeaguesWithSportAsync()).ReturnsAsync(new List<League> { league });
+        _mockClient.Setup(c => c.GetLeagueSeriesAsync(ProviderLeagueId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ProviderSerieDto> { serie });
+        _mockClient.Setup(c => c.GetSerieTournamentsAsync(serie.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<ProviderTournamentDto>());
+        _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season>());
+        _mockSeasons.Setup(s => s.GetByProviderSerieIdAsync(LeagueId, serie.Id)).ReturnsAsync((Season?)null);
+        _mockSeasons.Setup(s => s.InsertAsync(It.IsAny<Season>())).ReturnsAsync(true);
     }
 
     /// <summary>Temporada de la liga de pruebas, con serie de proveedor opcional y bandera de vigencia.</summary>

@@ -4,6 +4,7 @@ using Domain.Entities;
 using DTO.Providers;
 using Interface.Persistence;
 using Interface.Providers;
+using Microsoft.Extensions.Options;
 
 namespace UseCases.Esports;
 
@@ -46,6 +47,7 @@ public class ProviderSyncService : IProviderSyncService
     private readonly ILolWeekBuilder _weekBuilder;
     private readonly IProviderStatusMapper _statusMapper;
     private readonly IAppLogger<ProviderSyncService> _logger;
+    private readonly IOptions<PandaScoreOptions>? _options;
 
     public ProviderSyncService(
         IUnitOfWork unitOfWork,
@@ -53,7 +55,8 @@ public class ProviderSyncService : IProviderSyncService
         ILolStageClassifier classifier,
         ILolWeekBuilder weekBuilder,
         IProviderStatusMapper statusMapper,
-        IAppLogger<ProviderSyncService> logger)
+        IAppLogger<ProviderSyncService> logger,
+        IOptions<PandaScoreOptions>? options = null)
     {
         _unitOfWork = unitOfWork;
         _client = client;
@@ -61,6 +64,7 @@ public class ProviderSyncService : IProviderSyncService
         _weekBuilder = weekBuilder;
         _statusMapper = statusMapper;
         _logger = logger;
+        _options = options;
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -693,6 +697,11 @@ public class ProviderSyncService : IProviderSyncService
         var utcNow = DateTime.UtcNow;
         var accumulator = cycleAccumulator ?? new SyncAccumulator();
 
+        // Ventana configurable (SPEC-028, ola 13): en temporada baja los literales 3 y 60 dejaban fuera
+        // cualquier serie y no había forma de cargar una pasada sin recompilar.
+        var lookbackDays = _options?.Value.DiscoveryLookbackDays ?? 3;
+        var lookaheadDays = _options?.Value.DiscoveryLookaheadDays ?? 60;
+
         // CONTRACT_MISMATCH: no hay método dedicado para listar ligas de un proveedor;
         // se filtran en memoria las ligas activas que ya devuelve el repositorio.
         var leagues = (await _unitOfWork.Leagues.GetActiveLeaguesWithSportAsync())
@@ -707,10 +716,11 @@ public class ProviderSyncService : IProviderSyncService
 
             foreach (var serie in series)
             {
-                // Series cerradas hace más de 3 días o que arrancan en más de 60 días no interesan (spec §5).
+                // Series cerradas antes de la ventana de retrospectiva o que arrancan después de la de
+                // anticipación no interesan (spec §5); ambas distancias se configuran en PandaScoreOptions.
                 var isCandidate =
-                    (serie.EndAtUtc is null || serie.EndAtUtc >= utcNow.AddDays(-3)) &&
-                    (serie.BeginAtUtc is null || serie.BeginAtUtc <= utcNow.AddDays(60));
+                    (serie.EndAtUtc is null || serie.EndAtUtc >= utcNow.AddDays(-lookbackDays)) &&
+                    (serie.BeginAtUtc is null || serie.BeginAtUtc <= utcNow.AddDays(lookaheadDays));
 
                 if (!isCandidate) continue;
 
