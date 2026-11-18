@@ -55,6 +55,11 @@ public static class ConfigureServices
         services.AddScoped<IEspnHealthLogRepository, EspnHealthLogRepository>();
         services.AddScoped<ICustomEventRepository, CustomEventRepository>();
 
+        // SPEC-030: repositorios de politica de notificaciones
+        services.AddScoped<INotificationPreferenceRepository, NotificationPreferenceRepository>();
+        services.AddScoped<IQuinielaNotificationSettingRepository, QuinielaNotificationSettingRepository>();
+        services.AddScoped<INotificationInboxRepository, NotificationInboxRepository>();
+
         // Dynamic Form Repositories
         services.AddScoped<ICatalogoRepository, CatalogoRepository>();
         services.AddScoped<IContenidoCatalogoRepository, ContenidoCatalogoRepository>();

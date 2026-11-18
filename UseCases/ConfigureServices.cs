@@ -53,6 +53,10 @@ public static class ConfigureServices
         services.AddScoped<IWebPushNotificationService, UseCases.Notifications.WebPushNotificationService>();
         services.AddScoped<INotificationsApplication, UseCases.Notifications.NotificationsApplication>();
         services.AddScoped<IQuinielaReminderApplication, UseCases.Notifications.QuinielaReminderApplication>();
+        // SPEC-030: puerta de politica de notificaciones; mismo ciclo de vida que QuinielaReminderApplication.
+        services.AddScoped<INotificationDispatcher, UseCases.Notifications.NotificationDispatcher>();
+        // SPEC-030: preferencias y bandeja del usuario autenticado (plan 2.7).
+        services.AddScoped<INotificationPreferencesApplication, UseCases.Notifications.NotificationPreferencesApplication>();
         services.AddScoped<IXlsxParserService, UseCases.Migration.ClosedXmlParserService>();
         services.AddScoped<IQuinielaMigrationService, UseCases.Migration.QuinielaMigrationService>();
         services.AddSingleton<UseCases.Broadcasters.BroadcastRuleEngine>();
@@ -108,6 +112,8 @@ public static class ConfigureServices
         services.AddTransient<CatalogosDTOValidator>();
         services.AddTransient<FormFieldDTOValidator>();
         services.AddTransient<Validator.Notifications.PushSubscriptionRequestValidator>();
+        services.AddTransient<Validator.Notifications.UpdateNotificationPreferencesRequestValidator>();
+        services.AddTransient<Validator.Notifications.SetQuinielaNotificationLevelRequestValidator>();
 
         return services;
     }

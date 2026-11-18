@@ -1,7 +1,7 @@
 using System.Security.Claims;
 using Common;
+using Domain.Common;
 using DTO.Espn;
-using DTO.Notifications;
 using Interface.Persistence;
 using Interface.UseCases;
 using Microsoft.AspNetCore.Authorization;
@@ -18,18 +18,18 @@ public class WeeksController : ControllerBase
     private readonly IUnitOfWork              _unitOfWork;
     private readonly IEspnSyncService         _espnSync;
     private readonly IBroadcastService        _broadcastService;
-    private readonly IWebPushNotificationService _webPush;
+    private readonly INotificationDispatcher  _dispatcher;
 
     public WeeksController(
         IUnitOfWork unitOfWork,
         IEspnSyncService espnSync,
         IBroadcastService broadcastService,
-        IWebPushNotificationService webPush)
+        INotificationDispatcher dispatcher)
     {
         _unitOfWork       = unitOfWork;
         _espnSync         = espnSync;
         _broadcastService = broadcastService;
-        _webPush          = webPush;
+        _dispatcher       = dispatcher;
     }
 
     private int GetCurrentUserId()
@@ -197,20 +197,24 @@ public class WeeksController : ControllerBase
         }
         catch { }
 
-        // Notificar a quinielas activas
+        // Notificar a quinielas activas (SPEC-030: un solo broadcast por jornada, mismo GroupKey que el
+        // recordatorio del lunes para que el dispatcher consolide el aviso de apertura).
         var season = await _unitOfWork.Seasons.GetAsync(week.SeasonId);
         if (season != null)
         {
             var quinielas = (await _unitOfWork.Quinielas.GetByLeagueIdAsync(season.LeagueId)).Where(q => q.IsActive).ToList();
-            foreach (var quiniela in quinielas)
+            if (quinielas.Count > 0)
             {
-                var payload = new PushNotificationPayload(
-                    Title: $"🟢 ¡Jornada {week.WeekNumber} disponible!",
-                    Message: $"La jornada {week.WeekNumber} ya está abierta para ingresar pronósticos.",
-                    Url: $"/fixtures?weekId={week.Id}",
-                    Data: new { type = "week_published", weekId = week.Id, weekNumber = week.WeekNumber }
-                );
-                await _webPush.SendNotificationToQuinielaAsync(quiniela.Id, payload, ct);
+                var content = new NotificationContent(
+                    NotificationCategories.WeekOpen,
+                    $"WEEK_OPEN:w{week.Id}",
+                    $"🟢 ¡Jornada {week.WeekNumber} disponible!",
+                    $"La jornada {week.WeekNumber} ya está abierta para ingresar pronósticos.",
+                    $"/fixtures?weekId={week.Id}",
+                    new { type = "week_published", weekId = week.Id, weekNumber = week.WeekNumber });
+
+                await _dispatcher.DispatchBroadcastAsync(
+                    new NotificationBroadcast(quinielas.Select(q => q.Id).ToList(), content), ct);
             }
         }
 

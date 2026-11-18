@@ -27,7 +27,7 @@ public class EspnProviderGuardTests
     // ── Worker de automatización (H1) ─────────────────────────────────────────
     private readonly Mock<IUnitOfWork> _mockUow = new();
     private readonly Mock<IEspnSyncService> _mockEspnSync = new();
-    private readonly Mock<IWebPushNotificationService> _mockWebPush = new();
+    private readonly Mock<INotificationDispatcher> _mockDispatcher = new();
     private readonly Mock<IScoringApplication> _mockScoringApp = new();
     private readonly Mock<IAppLogger<EspnLiveScoreBackgroundWorker>> _mockWorkerLogger = new();
     private readonly Mock<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory> _mockScopeFactory = new();
@@ -63,6 +63,14 @@ public class EspnProviderGuardTests
         _mockSyncUow.Setup(u => u.Seasons).Returns(_mockSyncSeasons.Object);
         _mockSyncUow.Setup(u => u.Weeks).Returns(_mockSyncWeeks.Object);
         _mockSyncUow.Setup(u => u.Leagues).Returns(_mockSyncLeagues.Object);
+
+        // SPEC-030: los envíos pasan por el dispatcher; por defecto devuelve un resumen con 1 entrega.
+        _mockDispatcher
+            .Setup(d => d.DispatchBroadcastAsync(It.IsAny<NotificationBroadcast>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DispatchSummary(1, 1, 0, 0, 1));
+        _mockDispatcher
+            .Setup(d => d.DispatchToUserAsync(It.IsAny<NotificationRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DispatchSummary(1, 1, 0, 0, 1));
     }
 
     [Fact]
@@ -132,7 +140,7 @@ public class EspnProviderGuardTests
         await worker.ProcessAutomationCycleAsync(
             _mockUow.Object,
             _mockEspnSync.Object,
-            _mockWebPush.Object,
+            _mockDispatcher.Object,
             _mockScoringApp.Object,
             default);
 
