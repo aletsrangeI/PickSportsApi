@@ -95,6 +95,7 @@ public class BulletinApplication : IBulletinApplication
         var radar = BuildRadar(generalStandings, standings);
         var pulse = BuildPulse(matches, weekPicks);
         var challenges = await LoadWeekChallengesAsync(quinielaId, week.Id);
+        var championNotices = await BuildChampionNoticesAsync(quinielaId, week, members, generalStandings);
 
         var bulletin = await _unitOfWork.WeeklyBulletins.GetByQuinielaAndWeekAsync(quinielaId, week.Id);
         // Auto-publicación: en cuanto la jornada está calificada se emite la edición oficial
@@ -153,7 +154,8 @@ public class BulletinApplication : IBulletinApplication
             Radar = radar,
             Pulse = pulse,
             NextWeekInfo = nextWeekInfo,
-            Challenges = challenges
+            Challenges = challenges,
+            ChampionNotices = championNotices
         };
 
         return response;
@@ -391,6 +393,71 @@ public class BulletinApplication : IBulletinApplication
             : bulletinResponse.Message;
 
         return bulletinResponse;
+    }
+
+    private async Task<List<string>> BuildChampionNoticesAsync(
+        int quinielaId,
+        Week week,
+        List<QuinielaMember> members,
+        List<MemberStandingDto> generalStandings)
+    {
+        var notices = new List<string>();
+        try
+        {
+            var repository = _unitOfWork.ChampionAnnouncements;
+            if (repository == null) return notices;
+
+            var quiniela = members.FirstOrDefault()?.Quiniela;
+            if (quiniela == null) quiniela = await _unitOfWork.Quinielas.GetAsync(quinielaId);
+            if (quiniela == null) return notices;
+
+            var seasonWeeks = (_unitOfWork.Weeks == null
+                ? Enumerable.Empty<Week>()
+                : await _unitOfWork.Weeks.GetBySeasonIdAsync(week.SeasonId) ?? Enumerable.Empty<Week>()).ToList();
+
+            var duel = await repository.GetAsync(quinielaId, week.SeasonId, "DUEL_CHAMPION");
+            if (duel != null && IsLatestStartedWeek(week, seasonWeeks, duel.AnnouncedAt))
+            {
+                var champion = members.FirstOrDefault(m => m.Id == duel.ChampionMemberId);
+                if (champion != null)
+                {
+                    string? cupName = null;
+                    if (_unitOfWork.Duels != null)
+                    {
+                        var info = await _unitOfWork.Duels.GetSeasonInfoAsync(quinielaId);
+                        cupName = string.IsNullOrWhiteSpace(info?.CupName) ? null : info!.CupName!.Trim();
+                    }
+                    notices.Add($"¡Ya hay campeón de los duelos! {champion.Alias} se lleva {cupName ?? "la corona"} en {quiniela.Name}.");
+                }
+            }
+
+            var quinielaChampion = await repository.GetAsync(quinielaId, week.SeasonId, "QUINIELA_CHAMPION");
+            if (quinielaChampion != null && IsLatestStartedWeek(week, seasonWeeks, quinielaChampion.AnnouncedAt))
+            {
+                var season = _unitOfWork.Seasons == null ? null : await _unitOfWork.Seasons.GetAsync(week.SeasonId);
+                if (season != null && season.IsFinished)
+                {
+                    var champion = members.FirstOrDefault(m => m.Id == quinielaChampion.ChampionMemberId);
+                    if (champion != null)
+                    {
+                        var championHits = generalStandings.FirstOrDefault(s => s.MemberId == champion.Id)?.Hits ?? 0;
+                        notices.Add($"¡Tenemos campeón de {quiniela.Name}! {champion.Alias} gana la temporada con {championHits} aciertos.");
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // El aviso en el Boletin es accesorio: nunca debe impedir que se emita la edicion.
+        }
+
+        return notices;
+    }
+
+    private static bool IsLatestStartedWeek(Week week, IEnumerable<Week> seasonWeeks, DateTime announcedAt)
+    {
+        if (week.StartDate > announcedAt) return false;
+        return !seasonWeeks.Any(w => w.StartDate > week.StartDate && w.StartDate <= announcedAt);
     }
 
     private async Task<List<ChallengeDto>> LoadWeekChallengesAsync(int quinielaId, int weekId)

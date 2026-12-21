@@ -340,7 +340,72 @@ public class ScoringEngine
         return sortedGeneral;
     }
 
+    /// <summary>
+    /// Misma tabla general y mismos desempates que <see cref="CalculateGeneralStandings"/>, pero con lugar
+    /// compartido (1, 1, 3) cuando persiste el empate absoluto en todos los criterios competitivos
+    /// (el alias es solo orden tecnico). El empate se detecta sobre la misma cascada del motor.
+    /// </summary>
+    public List<MemberStandingDto> CalculateGeneralStandingsWithTies(
+        IEnumerable<QuinielaMember> members,
+        IEnumerable<Pick> allPicks,
+        int seasonId,
+        int uptoWeekNumber,
+        IEnumerable<WeeklyAward>? awards = null,
+        bool includeTitle = false)
+    {
+        var memberList = members.ToList();
+        var seasonPicks = allPicks
+            .Where(p => p.IsHit.HasValue && p.Match?.Week != null && p.Match.Week.SeasonId == seasonId)
+            .ToList();
+        var seasonMvps = (awards ?? Enumerable.Empty<WeeklyAward>())
+            .Where(a => a.AwardType == "MVP" && a.Week != null && a.Week.SeasonId == seasonId)
+            .ToList();
+
+        var rows = BuildGeneralRows(memberList, seasonPicks, seasonMvps, uptoWeekNumber, includeTitle);
+        var result = new List<MemberStandingDto>();
+        var previousPlace = 0;
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var place = i > 0 && TiedForGeneralRank(rows[i - 1], rows[i]) ? previousPlace : i + 1;
+            rows[i].Standing.Rank = place;
+            previousPlace = place;
+            result.Add(rows[i].Standing);
+        }
+
+        return result;
+    }
+
+    private static bool TiedForGeneralRank(
+        (MemberStandingDto Standing, int MvpCount, int[] HitsByRecentWeek) a,
+        (MemberStandingDto Standing, int MvpCount, int[] HitsByRecentWeek) b)
+    {
+        return a.Standing.Hits == b.Standing.Hits
+               && a.Standing.UpsetHits == b.Standing.UpsetHits
+               && a.Standing.Humillaciones == b.Standing.Humillaciones
+               && a.MvpCount == b.MvpCount
+               && a.HitsByRecentWeek.SequenceEqual(b.HitsByRecentWeek);
+    }
+
     private List<MemberStandingDto> BuildGeneralTable(
+        List<QuinielaMember> members,
+        List<Pick> seasonPicks,
+        List<WeeklyAward> seasonMvps,
+        int uptoWeekNumber,
+        bool includeTitle = false)
+    {
+        var sorted = BuildGeneralRows(members, seasonPicks, seasonMvps, uptoWeekNumber, includeTitle)
+            .Select(r => r.Standing)
+            .ToList();
+
+        for (int i = 0; i < sorted.Count; i++)
+        {
+            sorted[i].Rank = i + 1;
+        }
+
+        return sorted;
+    }
+
+    private List<(MemberStandingDto Standing, int MvpCount, int[] HitsByRecentWeek)> BuildGeneralRows(
         List<QuinielaMember> members,
         List<Pick> seasonPicks,
         List<WeeklyAward> seasonMvps,
@@ -396,7 +461,7 @@ public class ScoringEngine
             }, mvpCountByMember.GetValueOrDefault(m.Id), hitsByRecentWeek));
         }
 
-        var sorted = rows
+        return rows
             .OrderByDescending(r => r.Standing.Hits)
             .ThenByDescending(r => r.Standing.UpsetHits)
             .ThenBy(r => r.Standing.Humillaciones)
@@ -404,15 +469,7 @@ public class ScoringEngine
             .ThenBy(r => r.HitsByRecentWeek, RecentWeeksComparer.Instance)
             // Último recurso técnico: solo aplica si empatan en todas las jornadas y en MVPs
             .ThenBy(r => r.Standing.Alias)
-            .Select(r => r.Standing)
             .ToList();
-
-        for (int i = 0; i < sorted.Count; i++)
-        {
-            sorted[i].Rank = i + 1;
-        }
-
-        return sorted;
     }
 
     /// <summary>

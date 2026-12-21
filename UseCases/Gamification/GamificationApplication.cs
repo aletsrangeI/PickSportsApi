@@ -11,17 +11,20 @@ public class GamificationApplication : IGamificationApplication
     private readonly IAchievementApplication _achievementApplication;
     private readonly IAppLogger<GamificationApplication>? _logger;
     private readonly IDuelApplication? _duelApplication;
+    private readonly IChampionApplication? _championApplication;
 
     public GamificationApplication(
         IUnitOfWork unitOfWork,
         IAchievementApplication achievementApplication,
         IAppLogger<GamificationApplication>? logger = null,
-        IDuelApplication? duelApplication = null)
+        IDuelApplication? duelApplication = null,
+        IChampionApplication? championApplication = null)
     {
         _unitOfWork = unitOfWork;
         _achievementApplication = achievementApplication;
         _logger = logger;
         _duelApplication = duelApplication;
+        _championApplication = championApplication;
     }
 
     public async Task ResolveWeekAsync(int quinielaId, int weekId)
@@ -48,6 +51,13 @@ public class GamificationApplication : IGamificationApplication
             if (_duelApplication != null)
             {
                 await RunIsolatedAsync("duelos", quinielaId, weekId, () => _duelApplication.ResolveWeekAsync(quinielaId, weekId));
+
+                // SPEC-024: si esta jornada dejo cerrada la temporada de duelos, se anuncia al campeon una sola vez.
+                if (_championApplication != null)
+                {
+                    await RunIsolatedAsync("anuncio-campeon-duelos", quinielaId, weekId,
+                        () => _championApplication.AnnounceDuelChampionAsync(quinielaId, week.SeasonId));
+                }
             }
         }
         catch (Exception ex)

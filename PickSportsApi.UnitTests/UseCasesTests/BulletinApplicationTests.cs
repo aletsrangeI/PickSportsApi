@@ -29,6 +29,10 @@ public class BulletinApplicationTests
 
     private readonly DateTime _nextWeekFirstGameUtc = new(2026, 10, 2, 1, 0, 0, DateTimeKind.Utc);
     private readonly DateTime _scoredAtUtc = new(2026, 9, 21, 4, 30, 0, DateTimeKind.Utc);
+    private readonly DateTime _week6StartUtc = new(2026, 9, 1, 0, 0, 0, DateTimeKind.Utc);
+    private readonly DateTime _week7StartUtc = new(2026, 9, 18, 0, 0, 0, DateTimeKind.Utc);
+    private readonly DateTime _week8StartUtc = new(2026, 10, 2, 0, 0, 0, DateTimeKind.Utc);
+    private readonly DateTime _announcedAtUtc = new(2026, 9, 20, 0, 0, 0, DateTimeKind.Utc);
 
     public BulletinApplicationTests()
     {
@@ -52,9 +56,9 @@ public class BulletinApplicationTests
     {
         return new List<Week>
         {
-            new() { Id = 60, SeasonId = SeasonId, WeekNumber = 6, Name = "Jornada 6", Status = "SCORED", ScoredAt = _scoredAtUtc.AddDays(-7) },
-            new() { Id = ScoredWeekId, SeasonId = SeasonId, WeekNumber = 7, Name = "Jornada 7", Status = "SCORED", ScoredAt = _scoredAtUtc, EndDate = _scoredAtUtc },
-            new() { Id = ActiveWeekId, SeasonId = SeasonId, WeekNumber = 8, Name = "Jornada 8", Status = "PUBLISHED", FirstGameUtc = _nextWeekFirstGameUtc }
+            new() { Id = 60, SeasonId = SeasonId, WeekNumber = 6, Name = "Jornada 6", Status = "SCORED", StartDate = _week6StartUtc, ScoredAt = _scoredAtUtc.AddDays(-7) },
+            new() { Id = ScoredWeekId, SeasonId = SeasonId, WeekNumber = 7, Name = "Jornada 7", Status = "SCORED", StartDate = _week7StartUtc, ScoredAt = _scoredAtUtc, EndDate = _scoredAtUtc },
+            new() { Id = ActiveWeekId, SeasonId = SeasonId, WeekNumber = 8, Name = "Jornada 8", Status = "PUBLISHED", StartDate = _week8StartUtc, FirstGameUtc = _nextWeekFirstGameUtc }
         };
     }
 
@@ -169,6 +173,8 @@ public class BulletinApplicationTests
         {
             _mockUow.Setup(u => u.Seasons.GetCurrentSeasonAsync(LeagueId))
                 .ReturnsAsync(new Season { Id = SeasonId, LeagueId = LeagueId, Name = "Apertura 2026", IsCurrent = true });
+            _mockUow.Setup(u => u.Seasons.GetAsync(SeasonId))
+                .ReturnsAsync(new Season { Id = SeasonId, LeagueId = LeagueId, Name = "Apertura 2026", IsFinished = true });
             _mockUow.Setup(u => u.Weeks.GetBySeasonIdAsync(SeasonId)).ReturnsAsync(weeks);
         }
 
@@ -796,6 +802,95 @@ public class BulletinApplicationTests
         result.Data!.Headline.Should().Be("Titular Editado Manualmente");
         result.Data.Chronicle.Should().Be("Crónica corregida por admin");
         result.Data.GeneratedByAi.Should().BeFalse();
+    }
+
+    #endregion
+
+    #region Aviso de campeones (SPEC-024)
+
+    [Fact]
+    public async Task GetBulletinAsync_ConAnunciosDeCampeon_IncluyeAvisosEnLaEdicion()
+    {
+        // Arrange
+        SetupScoredWeekGraph();
+        var announcements = new Mock<IChampionAnnouncementRepository>();
+        announcements.Setup(r => r.GetAsync(QuinielaId, SeasonId, "DUEL_CHAMPION")).ReturnsAsync(new ChampionAnnouncement
+        {
+            QuinielaId = QuinielaId, SeasonId = SeasonId, Kind = "DUEL_CHAMPION",
+            ChampionMemberId = 101, AnnouncedAt = _announcedAtUtc, Active = true
+        });
+        announcements.Setup(r => r.GetAsync(QuinielaId, SeasonId, "QUINIELA_CHAMPION")).ReturnsAsync(new ChampionAnnouncement
+        {
+            QuinielaId = QuinielaId, SeasonId = SeasonId, Kind = "QUINIELA_CHAMPION",
+            ChampionMemberId = 102, AnnouncedAt = _announcedAtUtc, Active = true
+        });
+        _mockUow.Setup(u => u.ChampionAnnouncements).Returns(announcements.Object);
+
+        // Act
+        var result = await _sut.GetBulletinAsync(QuinielaId, ScoredWeekId);
+
+        // Assert
+        result.isSuccess.Should().BeTrue();
+        result.Data!.ChampionNotices.Should().HaveCount(2);
+        result.Data.ChampionNotices[0].Should().Be("¡Ya hay campeón de los duelos! Alex se lleva la corona en Quiniela Amigos.");
+        result.Data.ChampionNotices[1].Should().Be("¡Tenemos campeón de Quiniela Amigos! Fer gana la temporada con 3 aciertos.");
+    }
+
+    [Fact]
+    public async Task GetBulletinAsync_AvisoAnunciadoDespuesDeEmpezarOtraJornada_NoApareceEnLaJornadaAnterior()
+    {
+        // Arrange: el anuncio ocurre despues de que arranco la Jornada 8; la edicion consultada es la Jornada 7.
+        SetupScoredWeekGraph();
+        var announcedAfterWeek8Start = _week8StartUtc.AddDays(3);
+        var announcements = new Mock<IChampionAnnouncementRepository>();
+        announcements.Setup(r => r.GetAsync(QuinielaId, SeasonId, "DUEL_CHAMPION")).ReturnsAsync(new ChampionAnnouncement
+        {
+            QuinielaId = QuinielaId, SeasonId = SeasonId, Kind = "DUEL_CHAMPION",
+            ChampionMemberId = 101, AnnouncedAt = announcedAfterWeek8Start, Active = true
+        });
+        announcements.Setup(r => r.GetAsync(QuinielaId, SeasonId, "QUINIELA_CHAMPION")).ReturnsAsync(new ChampionAnnouncement
+        {
+            QuinielaId = QuinielaId, SeasonId = SeasonId, Kind = "QUINIELA_CHAMPION",
+            ChampionMemberId = 102, AnnouncedAt = announcedAfterWeek8Start, Active = true
+        });
+        _mockUow.Setup(u => u.ChampionAnnouncements).Returns(announcements.Object);
+
+        // Act
+        var result = await _sut.GetBulletinAsync(QuinielaId, ScoredWeekId);
+
+        // Assert
+        result.isSuccess.Should().BeTrue();
+        result.Data!.WeekId.Should().Be(ScoredWeekId);
+        result.Data.ChampionNotices.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetBulletinAsync_AnuncioDeQuinielaConTemporadaReabierta_NoSeMuestra()
+    {
+        // Arrange
+        SetupScoredWeekGraph();
+        _mockUow.Setup(u => u.Seasons.GetAsync(SeasonId))
+            .ReturnsAsync(new Season { Id = SeasonId, LeagueId = LeagueId, Name = "Apertura 2026", IsFinished = false });
+        var announcements = new Mock<IChampionAnnouncementRepository>();
+        announcements.Setup(r => r.GetAsync(QuinielaId, SeasonId, "DUEL_CHAMPION")).ReturnsAsync(new ChampionAnnouncement
+        {
+            QuinielaId = QuinielaId, SeasonId = SeasonId, Kind = "DUEL_CHAMPION",
+            ChampionMemberId = 101, AnnouncedAt = _announcedAtUtc, Active = true
+        });
+        announcements.Setup(r => r.GetAsync(QuinielaId, SeasonId, "QUINIELA_CHAMPION")).ReturnsAsync(new ChampionAnnouncement
+        {
+            QuinielaId = QuinielaId, SeasonId = SeasonId, Kind = "QUINIELA_CHAMPION",
+            ChampionMemberId = 102, AnnouncedAt = _announcedAtUtc, Active = true
+        });
+        _mockUow.Setup(u => u.ChampionAnnouncements).Returns(announcements.Object);
+
+        // Act
+        var result = await _sut.GetBulletinAsync(QuinielaId, ScoredWeekId);
+
+        // Assert
+        result.isSuccess.Should().BeTrue();
+        result.Data!.ChampionNotices.Should().ContainSingle();
+        result.Data.ChampionNotices.Should().OnlyContain(n => n.StartsWith("¡Ya hay campeón de los duelos!"));
     }
 
     #endregion

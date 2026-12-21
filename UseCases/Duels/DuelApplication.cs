@@ -287,9 +287,9 @@ public class DuelApplication : IDuelApplication
 
     // ---------------------------------------------------------------- Tabla de duelos
 
-    private sealed record DuelRow(int MemberId, int Played, int Won, int Drawn, int Lost, int Points, int SeasonHits, string Alias);
+    public sealed record DuelRow(int MemberId, int Played, int Won, int Drawn, int Lost, int Points, int SeasonHits, string Alias);
 
-    private static Dictionary<int, QuinielaMember> BuildMemberLookup(IEnumerable<QuinielaMember> members, IEnumerable<DuelFixture> fixtures)
+    public static Dictionary<int, QuinielaMember> BuildMemberLookup(IEnumerable<QuinielaMember> members, IEnumerable<DuelFixture> fixtures)
     {
         var lookup = new Dictionary<int, QuinielaMember>();
         foreach (var m in members) lookup[m.Id] = m;
@@ -302,7 +302,7 @@ public class DuelApplication : IDuelApplication
     }
 
     /// <summary>Tabla ordenada: Pts desc, victorias desc, aciertos de la temporada desc, Alias asc.</summary>
-    private static List<DuelRow> BuildTable(
+    public static List<DuelRow> BuildTable(
         IEnumerable<DuelFixture> fixtures,
         IEnumerable<int> participantIds,
         IReadOnlyDictionary<int, QuinielaMember> membersById)
@@ -349,6 +349,10 @@ public class DuelApplication : IDuelApplication
         });
         return rows;
     }
+
+    /// <summary>Empate absoluto en la tabla de duelos: mismos criterios usados antes del alias.</summary>
+    public static bool IsAbsoluteTie(DuelRow a, DuelRow b)
+        => a.Points == b.Points && a.Won == b.Won && a.SeasonHits == b.SeasonHits;
 
     public async Task<Response<IEnumerable<DuelStandingDto>>> GetStandingsAsync(int quinielaId, int userId)
     {

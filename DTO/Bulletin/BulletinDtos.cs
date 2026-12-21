@@ -117,6 +117,8 @@ public class WeeklyBulletinDto
     public BulletinPulseDto? Pulse { get; set; }
     public NextWeekInfoDto? NextWeekInfo { get; set; }
     public List<ChallengeDto> Challenges { get; set; } = new();
+    // SPEC-024: avisos de campeón de la edición.
+    public List<string> ChampionNotices { get; set; } = new();
 }
 
 public class UpdateAnnouncementDto

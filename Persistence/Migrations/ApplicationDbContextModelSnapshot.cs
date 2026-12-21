@@ -67,6 +67,63 @@ namespace Persistence.Migrations
                     b.ToTable("Catalogos");
                 });
 
+            modelBuilder.Entity("Domain.Entities.ChampionAnnouncement", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime>("AnnouncedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("ChampionMemberId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("Created")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
+                    b.Property<DateTime?>("LastModified")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("LastModifiedBy")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("QuinielaId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Recipients")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SeasonId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ChampionMemberId");
+
+                    b.HasIndex("SeasonId");
+
+                    b.HasIndex("QuinielaId", "SeasonId", "Kind")
+                        .IsUnique();
+
+                    b.ToTable("ChampionAnnouncements", (string)null);
+                });
+
             modelBuilder.Entity("Domain.Entities.ContenidoCatalogo", b =>
                 {
                     b.Property<int>("Id")
@@ -1533,6 +1590,55 @@ namespace Persistence.Migrations
                     b.ToTable("QuinielaChallengeParticipants", (string)null);
                 });
 
+            modelBuilder.Entity("Domain.Entities.QuinielaChampionCup", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime>("Created")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("CupName")
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<DateTime?>("LastModified")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("LastModifiedBy")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("PunishmentText")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<int>("QuinielaId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SeasonId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SeasonId");
+
+                    b.HasIndex("QuinielaId", "SeasonId")
+                        .IsUnique();
+
+                    b.ToTable("QuinielaChampionCups", (string)null);
+                });
+
             modelBuilder.Entity("Domain.Entities.QuinielaDuelSeason", b =>
                 {
                     b.Property<int>("Id")
@@ -2400,6 +2506,33 @@ namespace Persistence.Migrations
                     b.ToTable("WeeklyBulletins", (string)null);
                 });
 
+            modelBuilder.Entity("Domain.Entities.ChampionAnnouncement", b =>
+                {
+                    b.HasOne("Domain.Entities.QuinielaMember", "ChampionMember")
+                        .WithMany()
+                        .HasForeignKey("ChampionMemberId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Domain.Entities.Quiniela", "Quiniela")
+                        .WithMany()
+                        .HasForeignKey("QuinielaId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Domain.Entities.Season", "Season")
+                        .WithMany()
+                        .HasForeignKey("SeasonId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ChampionMember");
+
+                    b.Navigation("Quiniela");
+
+                    b.Navigation("Season");
+                });
+
             modelBuilder.Entity("Domain.Entities.ContenidoCatalogo", b =>
                 {
                     b.HasOne("Domain.Entities.Catalogo", "Catalogo")
@@ -2813,6 +2946,25 @@ namespace Persistence.Migrations
                     b.Navigation("EliminatedAtMatch");
 
                     b.Navigation("Member");
+                });
+
+            modelBuilder.Entity("Domain.Entities.QuinielaChampionCup", b =>
+                {
+                    b.HasOne("Domain.Entities.Quiniela", "Quiniela")
+                        .WithMany()
+                        .HasForeignKey("QuinielaId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Domain.Entities.Season", "Season")
+                        .WithMany()
+                        .HasForeignKey("SeasonId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Quiniela");
+
+                    b.Navigation("Season");
                 });
 
             modelBuilder.Entity("Domain.Entities.QuinielaDuelSeason", b =>

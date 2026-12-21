@@ -54,6 +54,8 @@ public static class ConfigureServices
         services.AddScoped<IPushNotificationLogRepository, PushNotificationLogRepository>();
         services.AddScoped<IEspnHealthLogRepository, EspnHealthLogRepository>();
         services.AddScoped<ICustomEventRepository, CustomEventRepository>();
+        services.AddScoped<IChampionAnnouncementRepository, ChampionAnnouncementRepository>();
+        services.AddScoped<IQuinielaChampionCupRepository, QuinielaChampionCupRepository>();
 
         // Dynamic Form Repositories
         services.AddScoped<ICatalogoRepository, CatalogoRepository>();

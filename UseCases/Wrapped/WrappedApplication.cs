@@ -16,12 +16,21 @@ public class WrappedApplication : IWrappedApplication
     private readonly IUnitOfWork _unitOfWork;
     private readonly SeasonWrappedEngine _engine;
     private readonly LeagueDerbyDetector _derbyDetector;
+    private readonly IChampionApplication? _championApplication;
+    private readonly IAppLogger<WrappedApplication>? _logger;
 
-    public WrappedApplication(IUnitOfWork unitOfWork, SeasonWrappedEngine engine, LeagueDerbyDetector derbyDetector)
+    public WrappedApplication(
+        IUnitOfWork unitOfWork,
+        SeasonWrappedEngine engine,
+        LeagueDerbyDetector derbyDetector,
+        IChampionApplication? championApplication = null,
+        IAppLogger<WrappedApplication>? logger = null)
     {
         _unitOfWork = unitOfWork;
         _engine = engine;
         _derbyDetector = derbyDetector;
+        _championApplication = championApplication;
+        _logger = logger;
     }
 
     public async Task<Response<SeasonWrappedDto>> GetWrappedAsync(int quinielaId, int seasonId, int userId)
@@ -207,9 +216,50 @@ public class WrappedApplication : IWrappedApplication
         await _unitOfWork.Seasons.UpdateAsync(season);
         await _unitOfWork.Save();
 
+        // SPEC-024: al finalizar la temporada se corona y anuncia al campeon de cada quiniela de esa temporada.
+        // Aislado por quiniela: un fallo aqui nunca bloquea el cierre.
+        if (isFinished && _championApplication != null)
+        {
+            try
+            {
+                var quinielas = await GetQuinielasForSeasonAsync(season);
+                foreach (var quiniela in quinielas)
+                {
+                    try
+                    {
+                        await _championApplication.AnnounceQuinielaChampionAsync(quiniela.Id, seasonId);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogError(
+                            "[Wrapped] Error al anunciar al campeón de la quiniela {0} de la temporada {1}: {2}",
+                            quiniela.Id, seasonId, ex.Message);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(
+                    "[Wrapped] Error al buscar las quinielas de la temporada {0} para anunciar al campeón: {1}",
+                    seasonId, ex.Message);
+            }
+        }
+
         response.isSuccess = true;
         response.Data = isFinished;
         return response;
+    }
+
+    private async Task<List<Quiniela>> GetQuinielasForSeasonAsync(Season season)
+    {
+        var all = await _unitOfWork.Quinielas.GetAllAsync() ?? Enumerable.Empty<Quiniela>();
+        return all
+            .Where(q => q.LeagueId == season.LeagueId
+                && q.SeasonId == season.Id
+                && (q.IsActive || q.ArchivedAt != null))
+            .GroupBy(q => q.Id)
+            .Select(g => g.First())
+            .ToList();
     }
 
     // ---------------------------------------------------------------- helpers

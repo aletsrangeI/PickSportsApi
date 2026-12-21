@@ -36,6 +36,8 @@ public class UnitOfWork : IUnitOfWork
         SeasonWrappedSnapshots = new SeasonWrappedSnapshotRepository(_dbContext);
         Achievements = new AchievementRepository(_dbContext);
         Duels = new DuelRepository(_dbContext);
+        ChampionAnnouncements = new ChampionAnnouncementRepository(_dbContext);
+        ChampionCups = new QuinielaChampionCupRepository(_dbContext);
         UserSessions = new UserSessionRepository(_dbContext);
     }
 
@@ -61,6 +63,8 @@ public class UnitOfWork : IUnitOfWork
     public ISeasonWrappedSnapshotRepository SeasonWrappedSnapshots { get; }
     public IAchievementRepository Achievements { get; }
     public IDuelRepository Duels { get; }
+    public IChampionAnnouncementRepository ChampionAnnouncements { get; }
+    public IQuinielaChampionCupRepository ChampionCups { get; }
     public ICatalogoRepository Catalogos { get; }
     public IContenidoCatalogoRepository ContenidoCatalogos { get; }
     public IFormFieldRepository FormFields { get; }

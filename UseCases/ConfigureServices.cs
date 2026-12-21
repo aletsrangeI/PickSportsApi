@@ -75,6 +75,7 @@ public static class ConfigureServices
         services.AddScoped<IAchievementApplication, UseCases.Gamification.AchievementApplication>();
         services.AddScoped<IGamificationApplication, UseCases.Gamification.GamificationApplication>();
         services.AddScoped<IDuelApplication, UseCases.Duels.DuelApplication>();
+        services.AddScoped<IChampionApplication, UseCases.Champions.ChampionApplication>();
 
         // Validators
         services.AddTransient<RegisterRequestDtoValidator>();
