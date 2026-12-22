@@ -82,7 +82,7 @@ public class ChallengeApplication : IChallengeApplication
         var allPicks = (await _unitOfWork.Picks.GetAllPicksForQuinielaAsync(quinielaId))?.ToList() ?? new List<Pick>();
         var awards = (await _unitOfWork.WeeklyAwards.GetAllAwardsForQuinielaAsync(quinielaId))?.ToList() ?? new List<WeeklyAward>();
 
-        _scoringEngine.EvaluatePicksAndMatches(matches, weekPicks, members.Count);
+        _scoringEngine.EvaluatePicksAndMatches(matches, weekPicks, members.Count, isEsports: await IsEsportsQuinielaAsync(quinielaId));
         var weeklyStandings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches);
         var generalStandings = _scoringEngine.CalculateGeneralStandings(members, allPicks, week.SeasonId, week.WeekNumber, awards);
 
@@ -787,7 +787,7 @@ public class ChallengeApplication : IChallengeApplication
         var allPicks = (await _unitOfWork.Picks.GetAllPicksForQuinielaAsync(quinielaId))?.ToList() ?? new List<Pick>();
         var awards = (await _unitOfWork.WeeklyAwards.GetAllAwardsForQuinielaAsync(quinielaId))?.ToList() ?? new List<WeeklyAward>();
 
-        _scoringEngine.EvaluatePicksAndMatches(matches, weekPicks, members.Count);
+        _scoringEngine.EvaluatePicksAndMatches(matches, weekPicks, members.Count, isEsports: await IsEsportsQuinielaAsync(quinielaId));
         var weeklyStandings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches);
         var generalStandings = week != null
             ? _scoringEngine.CalculateGeneralStandings(members, allPicks, week.SeasonId, week.WeekNumber, awards)
@@ -840,6 +840,16 @@ public class ChallengeApplication : IChallengeApplication
         }
 
         await _unitOfWork.Save(ct);
+    }
+
+    /// <summary>True si la liga de la quiniela es de PandaScore (esports): sin goleadas, 0-0 ni empates. Sin liga => false.</summary>
+    private async Task<bool> IsEsportsQuinielaAsync(int quinielaId)
+    {
+        var quiniela = _unitOfWork.Quinielas == null ? null : await _unitOfWork.Quinielas.GetAsync(quinielaId);
+        if (quiniela?.LeagueId is not int leagueId || _unitOfWork.Leagues == null) return false;
+
+        var league = await _unitOfWork.Leagues.GetAsync(leagueId);
+        return league?.UsesEspn == false;
     }
 
     private static bool IsWeekLocked(Week week, List<Match> matches)

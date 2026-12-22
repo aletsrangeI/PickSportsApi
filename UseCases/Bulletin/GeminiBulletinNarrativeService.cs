@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Common;
+using Domain.Entities;
 using DTO.Bulletin;
 using Interface.UseCases;
 using Microsoft.Extensions.Configuration;
@@ -64,7 +65,7 @@ public class GeminiBulletinNarrativeService : IBulletinNarrativeService
                     _logger.LogInformation("[GeminiNarrative] Crónica generada exitosamente con modelo {0} para Jornada {1}.", candidate, context.WeekNumber);
                     return new BulletinNarrativeResultDto
                     {
-                        Headline = result.Headline ?? $"Crónica de la Jornada {context.WeekNumber}",
+                        Headline = result.Headline ?? $"Crónica de {ArticleLabel(WeekLabelOf(context))}",
                         Chronicle = result.Chronicle,
                         GeneratedByAi = true,
                         NarrativeModel = candidate
@@ -148,16 +149,45 @@ public class GeminiBulletinNarrativeService : IBulletinNarrativeService
         });
     }
 
+    /// <summary>Etiqueta de la jornada; sin etiqueta conserva el texto histórico "Jornada {WeekNumber}".</summary>
+    private static string WeekLabelOf(BulletinNarrativeContextDto ctx) =>
+        string.IsNullOrWhiteSpace(ctx.WeekLabel) ? $"Jornada {ctx.WeekNumber}" : ctx.WeekLabel.Trim();
+
+    /// <summary>Etiqueta de la siguiente jornada; sin etiqueta conserva "Jornada {NextWeekNumber}".</summary>
+    private static string NextWeekLabelOf(BulletinNarrativeContextDto ctx) =>
+        string.IsNullOrWhiteSpace(ctx.NextWeekLabel) ? $"Jornada {ctx.NextWeekNumber}" : ctx.NextWeekLabel.Trim();
+
+    /// <summary>Etiqueta con su artículo: "la Jornada 7", "los Cuartos de final inferior".</summary>
+    private static string ArticleLabel(string label) => Week.ArticleFor(label) + label;
+
+    private static string Capitalize(string text) => char.ToUpperInvariant(text[0]) + text[1..];
+
     private static string BuildPrompt(BulletinNarrativeContextDto ctx)
     {
+        var weekRef = ArticleLabel(WeekLabelOf(ctx));
         var sb = new StringBuilder();
-        sb.AppendLine("Eres el cronista deportivo y editorialista estrella de PickSports Weekly, la quiniela de amigos más apasionada y picante de la Liga MX.");
-        sb.AppendLine("Tu misión es escribir la CRÓNICA DE PRIMERA PLANA de la jornada combinando de forma orgánica y divertida DOS dimensiones:");
-        sb.AppendLine();
-        sb.AppendLine("1. LA REALIDAD DEL FÚTBOL MEXICANO (LIGA MX):");
-        sb.AppendLine("- Usa tu conocimiento futbolero sobre los equipos involucrados, sus apodos populares (Águilas, Chivas, Felinos, Cementeros, Tuzos, Gallos, etc.), estadios, momentos futboleros, crisis, técnicos en riesgo, polémicas o cómo llegaron a esta jornada.");
-        sb.AppendLine("- Menciona qué significan los resultados en la cancha (si un grande goleó, si hubo sufrimiento, si un penal pesó o si un DT respira o tiembla).");
-        sb.AppendLine("- Dale sabor y mística de periodismo deportivo mexicano (estilo de debate ardiente nacional: Christian Martinoli, Faitelson, etc.: ironía fina, hipérboles y pura pasión balompédica).");
+        if (ctx.IsEsports)
+        {
+            sb.AppendLine("Eres el cronista deportivo y editorialista estrella de PickSports Weekly, la quiniela de amigos más apasionada y picante de League of Legends.");
+            sb.AppendLine("IMPORTANTE: esta quiniela es de LEAGUE OF LEGENDS (esports), NO de fútbol. Habla solo de series, mapas, equipos y jugadores de LoL.");
+            sb.AppendLine("Prohibido mencionar goles, cancha, penales, DT, silbatazos o empates: ignora cualquier instrucción de fútbol de este prompt que choque con esto.");
+            sb.AppendLine("Tu misión es escribir la CRÓNICA DE PRIMERA PLANA de la jornada combinando de forma orgánica y divertida DOS dimensiones:");
+            sb.AppendLine();
+            sb.AppendLine("1. LA REALIDAD DE LA ESCENA COMPETITIVA DE LEAGUE OF LEGENDS:");
+            sb.AppendLine("- Usa tu conocimiento de los equipos involucrados, sus jugadores, sus campeones característicos, la historia de sus rivalidades, cómo llegaron a esta fase del torneo o qué significan las series para sus clasificaciones.");
+            sb.AppendLine("- Menciona qué significan los resultados de las series y los mapas (si un equipo barrió, si hubo remontada, si una serie se decidió en el último mapa).");
+            sb.AppendLine("- Dale sabor de periodismo de esports (ironía fina, hipérboles y pura pasión gamer).");
+        }
+        else
+        {
+            sb.AppendLine("Eres el cronista deportivo y editorialista estrella de PickSports Weekly, la quiniela de amigos más apasionada y picante de la Liga MX.");
+            sb.AppendLine("Tu misión es escribir la CRÓNICA DE PRIMERA PLANA de la jornada combinando de forma orgánica y divertida DOS dimensiones:");
+            sb.AppendLine();
+            sb.AppendLine("1. LA REALIDAD DEL FÚTBOL MEXICANO (LIGA MX):");
+            sb.AppendLine("- Usa tu conocimiento futbolero sobre los equipos involucrados, sus apodos populares (Águilas, Chivas, Felinos, Cementeros, Tuzos, Gallos, etc.), estadios, momentos futboleros, crisis, técnicos en riesgo, polémicas o cómo llegaron a esta jornada.");
+            sb.AppendLine("- Menciona qué significan los resultados en la cancha (si un grande goleó, si hubo sufrimiento, si un penal pesó o si un DT respira o tiembla).");
+            sb.AppendLine("- Dale sabor y mística de periodismo deportivo mexicano (estilo de debate ardiente nacional: Christian Martinoli, Faitelson, etc.: ironía fina, hipérboles y pura pasión balompédica).");
+        }
         sb.AppendLine();
         sb.AppendLine("2. EL DRAMA Y CARRILLA DE LA QUINIELA ENTRE AMIGOS:");
         sb.AppendLine("- Búrlate cariñosamente o ensalza a los protagonistas del grupo:");
@@ -174,7 +204,7 @@ public class GeminiBulletinNarrativeService : IBulletinNarrativeService
         sb.AppendLine("- Usa Markdown con **negritas** para destacar participantes y equipos, y _cursivas_ para ironías o términos futboleros.");
         sb.AppendLine("- Comienza directo con un titular potente estilo portada y arranca con la atmósfera de la jornada sin saludos genéricos ni despedidas burocráticas.");
         sb.AppendLine();
-        sb.AppendLine($"DATOS DE LA JORNADA {ctx.WeekNumber} ({ctx.SeasonName}):");
+        sb.AppendLine($"DATOS DE {weekRef.ToUpperInvariant()} ({ctx.SeasonName}):");
         sb.AppendLine($"- Efectividad comunitaria de la quiniela: {ctx.CommunityAccuracyPct}%");
 
         if (ctx.Podium.Any())
@@ -299,14 +329,14 @@ public class GeminiBulletinNarrativeService : IBulletinNarrativeService
         if (ctx.NextWeekNumber.HasValue && ctx.NextWeekMatchSummaries.Any())
         {
             sb.AppendLine();
-            sb.AppendLine($"CARTELERA DE LA SIGUIENTE JORNADA (Jornada {ctx.NextWeekNumber.Value}):");
+            sb.AppendLine($"CARTELERA DE LA SIGUIENTE JORNADA ({NextWeekLabelOf(ctx)}):");
             foreach (var m in ctx.NextWeekMatchSummaries)
             {
                 sb.AppendLine($"  * {m}");
             }
             sb.AppendLine();
             sb.AppendLine("SECCIÓN OBLIGATORIA AL FINAL DE LA CRÓNICA:");
-            sb.AppendLine($"Al terminar la crónica de la jornada jugada, DEBES incluir obligatoriamente una sección final con el encabezado exacto: '### 🔭 A tener en cuenta para la Jornada {ctx.NextWeekNumber.Value}:'");
+            sb.AppendLine($"Al terminar la crónica de la jornada jugada, DEBES incluir obligatoriamente una sección final con el encabezado exacto: '### 🔭 A tener en cuenta para {ArticleLabel(NextWeekLabelOf(ctx))}:'");
             sb.AppendLine("- Destaca y analiza 2 o 3 partidos clave de esa cartelera (por ejemplo: clásicos, duelos en la cima, choque de sotaneros o visitas trampa).");
             sb.AppendLine("- Explica qué está en juego deportivamente para esos equipos y da una advertencia o consejo futbolero a los quinieleros para armar sus picks.");
         }
@@ -326,6 +356,9 @@ public class GeminiBulletinNarrativeService : IBulletinNarrativeService
         var mvpAlias = ctx.Podium.FirstOrDefault()?.Alias ?? "El puntero";
         var mvpHits = ctx.Podium.FirstOrDefault()?.Hits ?? 0;
         var accuracy = ctx.CommunityAccuracyPct;
+        var label = WeekLabelOf(ctx);
+        var article = Week.ArticleFor(label);
+        var weekRef = article + label;
 
         var sbHeadline = new StringBuilder();
         var sbBody = new StringBuilder();
@@ -334,19 +367,20 @@ public class GeminiBulletinNarrativeService : IBulletinNarrativeService
         if (ctx.Derbies.Any())
         {
             var derby = ctx.Derbies[0];
-            sbHeadline.Append($"Fiesta grande en {derby.DerbyName}: {mvpAlias} asalta el liderato de la Jornada {ctx.WeekNumber}");
+            sbHeadline.Append($"Fiesta grande en {derby.DerbyName}: {mvpAlias} asalta el liderato de {weekRef}");
         }
         else if (ctx.Favorite != null && !ctx.Favorite.Won)
         {
-            sbHeadline.Append($"Traición en la Jornada {ctx.WeekNumber}: {ctx.Favorite.TeamName} deja colgada a la quiniela y {mvpAlias} reina en el caos");
+            sbHeadline.Append($"Traición en {weekRef}: {ctx.Favorite.TeamName} deja colgada a la quiniela y {mvpAlias} reina en el caos");
         }
         else
         {
-            sbHeadline.Append($"Golpe de autoridad en la Jornada {ctx.WeekNumber}: {mvpAlias} se corona en una fecha de {accuracy}% de efectividad");
+            sbHeadline.Append($"Golpe de autoridad en {weekRef}: {mvpAlias} se corona en una fecha de {accuracy}% de efectividad");
         }
 
         // Párrafo 1: El clima general y la efectividad
-        sbBody.AppendLine($"La **Jornada {ctx.WeekNumber}** de la quiniela cerró el telón dejando un campo minado de emociones y una efectividad comunitaria del **{accuracy}%**. Con partidos intensos y marcadores que sacudieron la tabla, los participantes vivieron un fin de semana donde cada gol cambió destinos.");
+        var momento = ctx.IsEsports ? "cada mapa cambió destinos" : "cada gol cambió destinos";
+        sbBody.AppendLine($"{Capitalize(article)}**{label}** de la quiniela cerró el telón dejando un campo minado de emociones y una efectividad comunitaria del **{accuracy}%**. Con partidos intensos y marcadores que sacudieron la tabla, los participantes vivieron un fin de semana donde {momento}.");
         sbBody.AppendLine();
 
         // Párrafo 2: Clásicos o favorito traicionado
@@ -386,7 +420,7 @@ public class GeminiBulletinNarrativeService : IBulletinNarrativeService
             if (ctx.Faller != null)
                 notes.Add($"mientras que **{ctx.Faller.Alias}** sufrió una dolorosa caída libre ({ctx.Faller.PositionsDelta} lugares)");
             if (ctx.Humillado.Any())
-                notes.Add($"y **{ctx.Humillado[0].Alias}** inauguró la Sala de la Infamia con una amarga goleada");
+                notes.Add($"y **{ctx.Humillado[0].Alias}** inauguró la Sala de la Infamia con {(ctx.IsEsports ? "una amarga derrota en la serie" : "una amarga goleada")}");
 
             sbBody.AppendLine($"En los movimientos de la tabla, {string.Join(", ", notes)}. La mesa queda servida para la próxima fecha donde nadie tiene el puesto asegurado.");
         }
@@ -429,13 +463,16 @@ public class GeminiBulletinNarrativeService : IBulletinNarrativeService
         if (ctx.NextWeekNumber.HasValue && ctx.NextWeekMatchSummaries.Any())
         {
             sbBody.AppendLine();
-            sbBody.AppendLine($"### 🔭 A tener en cuenta para la Jornada {ctx.NextWeekNumber.Value}:");
+            sbBody.AppendLine($"### 🔭 A tener en cuenta para {ArticleLabel(NextWeekLabelOf(ctx))}:");
+            sbBody.AppendLine();
             var previewMatches = ctx.NextWeekMatchSummaries.Take(3).ToList();
             foreach (var match in previewMatches)
             {
                 sbBody.AppendLine($"- **{match}**: Choque de alta tensión que pondrá a prueba la intuición de la quiniela.");
             }
-            sbBody.AppendLine("- ¡Asegúrate de registrar tus pronósticos antes del silbatazo inicial del primer encuentro!");
+            sbBody.AppendLine(ctx.IsEsports
+                ? "- ¡Asegúrate de registrar tus pronósticos antes de que arranque la primera serie!"
+                : "- ¡Asegúrate de registrar tus pronósticos antes del silbatazo inicial del primer encuentro!");
         }
 
         return new BulletinNarrativeResultDto

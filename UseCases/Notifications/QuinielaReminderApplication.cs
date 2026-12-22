@@ -239,7 +239,7 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
             var week = weekGroup.First().Week;
             var quinielas = weekGroup.Select(c => c.Quiniela).DistinctBy(q => q.Id).ToList();
 
-            var title = $"📋 ¡Jornada {week.WeekNumber} disponible!";
+            var title = $"📋 ¡{week.DisplayName} disponible!";
 
             // SPEC-030: UN solo broadcast por jornada; el token {quinielas} lo resuelve el dispatcher por usuario.
             var summary = await _dispatcher.DispatchBroadcastAsync(new NotificationBroadcast(
@@ -248,7 +248,7 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
                     NotificationCategories.WeekOpen,
                     $"WEEK_OPEN:w{week.Id}",
                     title,
-                    $"Ya puedes ingresar tus pronósticos para la Jornada {week.WeekNumber} en {{quinielas}}. ¡Haz tus picks con tiempo!",
+                    $"Ya puedes ingresar tus pronósticos para {week.DisplayNameWithArticle} en {{quinielas}}. ¡Haz tus picks con tiempo!",
                     $"/fixtures?weekId={week.Id}",
                     new { type = "week_opened", weekId = week.Id, weekNumber = week.WeekNumber })), ct);
 
@@ -264,7 +264,7 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
                     UserId = null,
                     DateLocal = todayDateStr,
                     Title = title,
-                    Message = $"Ya puedes ingresar tus pronósticos para la Jornada {week.WeekNumber} en {quiniela.Name}. ¡Haz tus picks con tiempo!",
+                    Message = $"Ya puedes ingresar tus pronósticos para {week.DisplayNameWithArticle} en {quiniela.Name}. ¡Haz tus picks con tiempo!",
                     DeliveredCount = delivered,
                     SentAtUtc = nowUtc,
                     Active = true
@@ -434,7 +434,7 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
                     // quiniela no consuma el de otra (mismo usuario, varias quinielas, misma jornada).
                     $"DEADLINE_INCOMPLETE:w{week.Id}:{todayDateStr}:q{quiniela.Id}",
                     $"⏰ ¡Completa tu quiniela!",
-                    $"Tienes {missingDesc} pendientes para la Jornada {week.WeekNumber} ({userPicks}/{matches.Count}) en {quiniela.Name}. ¡No dejes que se autollenen al azar!",
+                    $"Tienes {missingDesc} pendientes para {week.DisplayNameWithArticle} ({userPicks}/{matches.Count}) en {quiniela.Name}. ¡No dejes que se autollenen al azar!",
                     $"/fixtures?weekId={week.Id}",
                     new
                     {

@@ -19,6 +19,24 @@ public class Week : BaseAuditableEntity
     /// <summary>Etiqueta descriptiva de la jornada (por ejemplo, "Semana 1" o "Semifinal superior").</summary>
     public string? Label { get; set; }
 
+    /// <summary>
+    /// Nombre que ve el usuario. En jornadas de etapa (PandaScore) usa <see cref="Name"/> ("Semana 1", "Cuartos de final inferior");
+    /// en el resto (ESPN) conserva "Jornada {WeekNumber}". Solo lectura: EF no la mapea.
+    /// </summary>
+    public string DisplayName =>
+        StageId.HasValue && !string.IsNullOrWhiteSpace(Name)
+            ? Name
+            : $"Jornada {WeekNumber}";
+
+    /// <summary>Nombre precedido de su artículo: "la Jornada 7", "los Cuartos de final inferior". Solo lectura.</summary>
+    public string DisplayNameWithArticle => ArticleFor(DisplayName) + DisplayName;
+
+    /// <summary>Artículo que corresponde a un nombre de jornada: "los " para Cuartos y Octavos, "la " en el resto.</summary>
+    public static string ArticleFor(string displayName) =>
+        displayName.StartsWith("Cuartos", StringComparison.Ordinal) || displayName.StartsWith("Octavos", StringComparison.Ordinal)
+            ? "los "
+            : "la ";
+
     public Season Season { get; set; } = null!;
     public CompetitionStage? Stage { get; set; }
     public ICollection<Match> Matches { get; set; } = new List<Match>();

@@ -507,7 +507,7 @@ public class QuinielaMigrationService : IQuinielaMigrationService
                 var weekMatches = matchesByGameId.Values.Where(m => m.WeekId == weekEntity.Id).ToList();
                 var weekPicks = pickEntities.Where(p => weekMatches.Any(m => m.Id == p.MatchId)).ToList();
 
-                _scoringEngine.EvaluatePicksAndMatches(weekMatches, weekPicks, quinielaMembersList.Count, isFootball: false);
+                _scoringEngine.EvaluatePicksAndMatches(weekMatches, weekPicks, quinielaMembersList.Count, isFootball: false, isEsports: league.UsesEspn == false);
 
                 var weeklyStandings = _scoringEngine.CalculateWeeklyStandings(quinielaMembersList, weekPicks, weekMatches);
                 var awards = _scoringEngine.CalculateAwards(quiniela.Id, weekEntity.Id, weeklyStandings, weekMatches, weekPicks);

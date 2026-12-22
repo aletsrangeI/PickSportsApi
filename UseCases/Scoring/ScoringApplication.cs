@@ -56,14 +56,12 @@ public class ScoringApplication : IScoringApplication
             .Where(p => p.Match?.Week?.SeasonId == week.SeasonId)
             .ToList();
 
-        _scoringEngine.EvaluatePicksAndMatches(matches, weekPicks, members.Count, isFootball);
+        var league = await LoadLeagueAsync(quiniela);
+        _scoringEngine.EvaluatePicksAndMatches(matches, weekPicks, members.Count, isFootball, IsEsportsLeague(league));
         _scoringEngine.ApplyRecidivistAutofillPenalty(members, weekPicks, allHistoricalPicks, week.WeekNumber, seasonId: week.SeasonId);
 
         // 1. Tabla Semanal (Desempate en cascada)
         // La racha visual (SPEC-013) no aplica en Liguilla.
-        var league = quiniela.GamificationEnabled && quiniela.LeagueId.HasValue
-            ? await _unitOfWork.Leagues.GetAsync(quiniela.LeagueId.Value)
-            : null;
         bool includeHeat = quiniela.GamificationEnabled && league?.IsPlayoffWeek(week.WeekNumber) != true;
         var weeklyStandings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches, includeHeat: includeHeat, includeTitle: quiniela.GamificationEnabled);
 
@@ -146,7 +144,7 @@ public class ScoringApplication : IScoringApplication
                        || string.Equals(quiniela.League?.Code, "nfl", StringComparison.OrdinalIgnoreCase);
 
         // 1. Evaluar aciertos, upsets y castigos
-        _scoringEngine.EvaluatePicksAndMatches(matches, weekPicks, members.Count, isFootball);
+        _scoringEngine.EvaluatePicksAndMatches(matches, weekPicks, members.Count, isFootball, IsEsportsLeague(league));
         _scoringEngine.ApplyRecidivistAutofillPenalty(members, weekPicks, allHistoricalPicks, week.WeekNumber, seasonId: week.SeasonId);
 
         // 2. Persistir picks calificados
@@ -227,7 +225,7 @@ public class ScoringApplication : IScoringApplication
         var finishedMatchesCount = matches.Count(m => string.Equals(m.StatusState, "post", StringComparison.OrdinalIgnoreCase));
 
         response.isSuccess = true;
-        response.Message = $"Jornada {week.WeekNumber} calificada exitosamente. {finishedMatchesCount} partidos procesados, {weekPicks.Count} picks evaluados y {awards.Count} galardones asignados.";
+        response.Message = $"{week.DisplayName} calificada exitosamente. {finishedMatchesCount} partidos procesados, {weekPicks.Count} picks evaluados y {awards.Count} galardones asignados.";
         response.Data = new ScoreWeekResultDto
         {
             QuinielaId = quinielaId,
@@ -240,6 +238,16 @@ public class ScoringApplication : IScoringApplication
 
         return response;
     }
+
+    /// <summary>Liga cargada de la quiniela; null si la quiniela no tiene liga o el repositorio no está disponible.</summary>
+    private async Task<League?> LoadLeagueAsync(Quiniela quiniela)
+    {
+        if (!quiniela.LeagueId.HasValue || _unitOfWork.Leagues == null) return null;
+        return await _unitOfWork.Leagues.GetAsync(quiniela.LeagueId.Value);
+    }
+
+    /// <summary>Las ligas de PandaScore (no ESPN) son esports: sin goleadas, 0-0 ni empates.</summary>
+    private static bool IsEsportsLeague(League? league) => league?.UsesEspn == false;
 
     public async Task<Response<IEnumerable<WeeklyAwardDto>>> GetAwardsAsync(int quinielaId, int? weekId)
     {
@@ -270,6 +278,7 @@ public class ScoringApplication : IScoringApplication
         {
             var members = (await _unitOfWork.QuinielaMembers.GetMembersAsync(quinielaId)).ToList();
             int totalMembers = members.Count;
+            bool isEsports = IsEsportsLeague(await LoadLeagueAsync(quiniela));
             var weekGroups = awardsList.GroupBy(a => a.WeekId);
 
             foreach (var group in weekGroups)
@@ -278,7 +287,7 @@ public class ScoringApplication : IScoringApplication
                 var weekMatches = (await _unitOfWork.Matches.GetByWeekIdAsync(wId)).ToList();
                 var weekPicks = (await _unitOfWork.Picks.GetAllPicksForWeekAsync(quinielaId, wId)).ToList();
 
-                _scoringEngine.EvaluatePicksAndMatches(weekMatches, weekPicks, totalMembers);
+                _scoringEngine.EvaluatePicksAndMatches(weekMatches, weekPicks, totalMembers, isEsports: isEsports);
 
                 foreach (var a in group)
                 {

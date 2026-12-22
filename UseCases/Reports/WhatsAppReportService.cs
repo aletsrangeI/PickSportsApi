@@ -103,7 +103,7 @@ public class WhatsAppReportService : IWhatsAppReportService
         var url = !string.IsNullOrWhiteSpace(appBaseUrl) ? appBaseUrl : "https://quiniela.orionsys.com";
 
         var sb = new StringBuilder();
-        sb.AppendLine($"🚨 *¡ALERTA QUINIELA - JORNADA {week.WeekNumber}!* 🚨\n");
+        sb.AppendLine($"🚨 *¡ALERTA QUINIELA - {week.DisplayName.ToUpperInvariant()}!* 🚨\n");
         if (!string.IsNullOrEmpty(cuentaRegresiva)) sb.Append(cuentaRegresiva);
         sb.AppendLine("Estamos a punto de arrancar la jornada y faltan de meter sus picks:\n");
         sb.AppendLine(faltantesText);
@@ -115,7 +115,7 @@ public class WhatsAppReportService : IWhatsAppReportService
         response.Data = new WhatsAppTextReportDto
         {
             ReportType = "REMINDER",
-            Title = $"Alerta Cierre - Jornada {week.WeekNumber}",
+            Title = $"Alerta Cierre - {week.DisplayName}",
             Content = sb.ToString().TrimEnd()
         };
 
@@ -150,7 +150,7 @@ public class WhatsAppReportService : IWhatsAppReportService
         var finishedMatches = matches.Where(m => string.Equals(m.StatusState, "post", StringComparison.OrdinalIgnoreCase)).ToList();
 
         var sb = new StringBuilder();
-        sb.AppendLine($"🏆 *REPORTE OFICIAL QUINIELA - JORNADA {week.WeekNumber}* 🏆\n");
+        sb.AppendLine($"🏆 *REPORTE OFICIAL QUINIELA - {week.DisplayName.ToUpperInvariant()}* 🏆\n");
 
         sb.AppendLine("⚽ *RESUMEN DE MARCADORES*");
         foreach (var m in matches)
@@ -207,7 +207,7 @@ public class WhatsAppReportService : IWhatsAppReportService
         response.Data = new WhatsAppTextReportDto
         {
             ReportType = "SUMMARY",
-            Title = $"Periódico del Lunes - Jornada {week.WeekNumber}",
+            Title = $"Periódico del Lunes - {week.DisplayName}",
             Content = sb.ToString().TrimEnd()
         };
 
@@ -287,7 +287,7 @@ public class WhatsAppReportService : IWhatsAppReportService
         var pickByGame = memberPicks.ToDictionary(p => p.MatchId, p => p.PickAbbr?.Trim().ToUpperInvariant() ?? "SIN PICK");
 
         var sb = new StringBuilder();
-        sb.AppendLine($"📊 *Reporte Individual - Jornada {week.WeekNumber}*");
+        sb.AppendLine($"📊 *Reporte Individual - {week.DisplayName}*");
         sb.AppendLine($"👤 *Jugador:* {member.Alias}\n");
 
         int hits = 0;

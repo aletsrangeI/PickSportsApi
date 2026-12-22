@@ -13,7 +13,8 @@ public class ScoringEngine
         IEnumerable<Match> matches,
         IEnumerable<Pick> picks,
         int totalQuinielaMembers,
-        bool isFootball = false)
+        bool isFootball = false,
+        bool isEsports = false)
     {
         var finishedMatches = matches
             .Where(m => string.Equals(m.StatusState, "post", StringComparison.OrdinalIgnoreCase) 
@@ -58,13 +59,14 @@ public class ScoringEngine
                     pick.IsUpsetHit = false;
 
                     // A. El Humillado: Derrota por 3+ goles (o 20+ pts NFL) apostando por un perdedor (no empate)
-                    pick.IsHumillacion = goalDiff >= humillacionThreshold && pickClean != "EMPATE";
+                    // En esports (series al mejor de N) no existen goleadas, 0-0 ni empates: los galardones quedan apagados.
+                    pick.IsHumillacion = !isEsports && goalDiff >= humillacionThreshold && pickClean != "EMPATE";
 
                     // B. Víctima del Somnífero: Apostó por ganador, pero terminó 0-0
-                    pick.IsSomnifero = homeScore == 0 && awayScore == 0 && pickClean != "EMPATE";
+                    pick.IsSomnifero = !isEsports && homeScore == 0 && awayScore == 0 && pickClean != "EMPATE";
 
                     // C. Rey del Empate Fallido: Apostó EMPATE, pero hubo un ganador
-                    pick.IsEmpateFallido = pickClean == "EMPATE" && homeScore != awayScore;
+                    pick.IsEmpateFallido = !isEsports && pickClean == "EMPATE" && homeScore != awayScore;
                 }
             }
         }
@@ -323,7 +325,8 @@ public class ScoringEngine
 
         var sortedGeneral = BuildGeneralTable(memberList, seasonPicks, seasonMvps, uptoWeekNumber, includeTitle);
 
-        if (uptoWeekNumber > 1)
+        // Sin resultados de jornadas anteriores no hay subidas ni bajadas que mostrar: PreviousRank y RankDelta quedan en null.
+        if (uptoWeekNumber > 1 && seasonPicks.Any(p => p.Match.Week.WeekNumber < uptoWeekNumber))
         {
             var previousRanks = BuildGeneralTable(memberList, seasonPicks, seasonMvps, uptoWeekNumber - 1)
                 .ToDictionary(s => s.MemberId, s => s.Rank);

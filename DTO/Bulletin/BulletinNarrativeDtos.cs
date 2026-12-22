@@ -23,6 +23,12 @@ public class TeamStreakDto
 public class BulletinNarrativeContextDto
 {
     public int WeekNumber { get; set; }
+    /// <summary>Etiqueta visible de la jornada ("Jornada 7", "Semana 1", "Cuartos de final inferior"). Null = "Jornada {WeekNumber}".</summary>
+    public string? WeekLabel { get; set; }
+    /// <summary>Etiqueta visible de la siguiente jornada. Null = "Jornada {NextWeekNumber}".</summary>
+    public string? NextWeekLabel { get; set; }
+    /// <summary>Verdadero en ligas de esports (PandaScore): series, mapas y equipos, sin goles ni galardones de goleada.</summary>
+    public bool IsEsports { get; set; }
     public string SeasonName { get; set; } = string.Empty;
     public decimal CommunityAccuracyPct { get; set; }
     public List<PodiumMemberDto> Podium { get; set; } = new();

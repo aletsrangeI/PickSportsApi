@@ -92,16 +92,17 @@ public class BulletinApplication : IBulletinApplication
         var generalStandings = _scoringEngine.CalculateGeneralStandings(members, allPicks, week.SeasonId, week.WeekNumber, allAwards);
         var podium = BuildPodium(standings);
         var awards = BuildAwards(quinielaId, week.Id, standings, matches, weekPicks);
-        var radar = BuildRadar(generalStandings, standings);
+        var radar = BuildRadar(generalStandings, standings, week.WeekNumber > 1);
         var pulse = BuildPulse(matches, weekPicks);
         var challenges = await LoadWeekChallengesAsync(quinielaId, week.Id);
         var championNotices = await BuildChampionNoticesAsync(quinielaId, week, members, generalStandings);
 
         var bulletin = await _unitOfWork.WeeklyBulletins.GetByQuinielaAndWeekAsync(quinielaId, week.Id);
+        bool isEsports = await IsEsportsAsync(quiniela);
         // Auto-publicación: en cuanto la jornada está calificada se emite la edición oficial
         if (bulletin == null)
         {
-            var narrativeContext = await BuildNarrativeContextAsync(quinielaId, week, podium, awards, radar, pulse, matches, challenges);
+            var narrativeContext = await BuildNarrativeContextAsync(quinielaId, week, podium, awards, radar, pulse, matches, challenges, isEsports);
             var narrativeResult = await _narrativeService.GenerateChronicleAsync(narrativeContext);
 
             bulletin = new WeeklyBulletin
@@ -121,7 +122,7 @@ public class BulletinApplication : IBulletinApplication
         }
         else if (string.IsNullOrWhiteSpace(bulletin.Chronicle))
         {
-            var narrativeContext = await BuildNarrativeContextAsync(quinielaId, week, podium, awards, radar, pulse, matches, challenges);
+            var narrativeContext = await BuildNarrativeContextAsync(quinielaId, week, podium, awards, radar, pulse, matches, challenges, isEsports);
             var narrativeResult = await _narrativeService.GenerateChronicleAsync(narrativeContext);
             bulletin.Headline = narrativeResult.Headline;
             bulletin.Chronicle = narrativeResult.Chronicle;
@@ -133,7 +134,7 @@ public class BulletinApplication : IBulletinApplication
         var nextWeekInfo = await BuildNextWeekInfoAsync(week);
 
         response.isSuccess = true;
-        response.Message = $"Edición oficial de la Jornada {week.WeekNumber}.";
+        response.Message = $"Edición oficial de {week.DisplayNameWithArticle}.";
         response.Data = new WeeklyBulletinDto
         {
             QuinielaId = quinielaId,
@@ -302,11 +303,11 @@ public class BulletinApplication : IBulletinApplication
         var generalStandings = _scoringEngine.CalculateGeneralStandings(members, allPicks, week.SeasonId, week.WeekNumber, allAwards);
         var podium = BuildPodium(standings);
         var awards = BuildAwards(quinielaId, week.Id, standings, matches, weekPicks);
-        var radar = BuildRadar(generalStandings, standings);
+        var radar = BuildRadar(generalStandings, standings, week.WeekNumber > 1);
         var pulse = BuildPulse(matches, weekPicks);
         var challenges = await LoadWeekChallengesAsync(quinielaId, week.Id);
 
-        var narrativeContext = await BuildNarrativeContextAsync(quinielaId, week, podium, awards, radar, pulse, matches, challenges);
+        var narrativeContext = await BuildNarrativeContextAsync(quinielaId, week, podium, awards, radar, pulse, matches, challenges, await IsEsportsAsync(quiniela));
         var narrativeResult = await _narrativeService.GenerateChronicleAsync(narrativeContext);
 
         var bulletin = await _unitOfWork.WeeklyBulletins.GetByQuinielaAndWeekAsync(quinielaId, week.Id);
@@ -494,7 +495,8 @@ public class BulletinApplication : IBulletinApplication
         BulletinRadarDto? radar,
         BulletinPulseDto? pulse,
         List<Match> weekMatches,
-        List<ChallengeDto> challenges)
+        List<ChallengeDto> challenges,
+        bool isEsports = false)
     {
         var season = await _unitOfWork.Seasons.GetAsync(week.SeasonId);
         var derbies = _derbyDetector.DetectDerbies(weekMatches);
@@ -521,6 +523,9 @@ public class BulletinApplication : IBulletinApplication
         return new BulletinNarrativeContextDto
         {
             WeekNumber = week.WeekNumber,
+            WeekLabel = week.DisplayName,
+            NextWeekLabel = nextWeek?.DisplayName,
+            IsEsports = isEsports,
             SeasonName = season?.Name ?? $"Temporada {week.SeasonId}",
             CommunityAccuracyPct = pulse?.CommunityAccuracyPct ?? 0,
             Podium = podium,
@@ -539,6 +544,15 @@ public class BulletinApplication : IBulletinApplication
             NextWeekMatchSummaries = nextWeekMatchSummaries,
             Challenges = challenges
         };
+    }
+
+    /// <summary>True si la liga de la quiniela es de PandaScore (esports). Sin liga o sin repositorio => false.</summary>
+    private async Task<bool> IsEsportsAsync(Quiniela quiniela)
+    {
+        if (!quiniela.LeagueId.HasValue || _unitOfWork.Leagues == null) return false;
+
+        var league = await _unitOfWork.Leagues.GetAsync(quiniela.LeagueId.Value);
+        return league?.UsesEspn == false;
     }
 
     private async Task<Week?> ResolveLatestEditionWeekAsync(Quiniela quiniela)
@@ -659,10 +673,11 @@ public class BulletinApplication : IBulletinApplication
     /// Radar de la Tabla: mayor subida (Trepa Cerros) y mayor caída (Caída Libre) en la Tabla General.
     /// Empates en el delta se resuelven por la posición en la Tabla Semanal (mejor para subida, peor para caída).
     /// </summary>
-    private static BulletinRadarDto? BuildRadar(List<MemberStandingDto> generalStandings, List<MemberStandingDto> weeklyStandings)
+    private static BulletinRadarDto? BuildRadar(List<MemberStandingDto> generalStandings, List<MemberStandingDto> weeklyStandings, bool hasPreviousWeek)
     {
         var movers = generalStandings.Where(s => s.RankDelta.HasValue && s.PreviousRank.HasValue).ToList();
-        if (movers.Count == 0) return null;
+        // Sin jornadas anteriores no hay deltas (null), pero la forma del radar se conserva para jornadas > 1: sin movimientos, Climber y Faller quedan nulos.
+        if (movers.Count == 0) return hasPreviousWeek ? new BulletinRadarDto() : null;
 
         var weeklyByMember = weeklyStandings.ToDictionary(s => s.MemberId);
         int WeeklyRank(MemberStandingDto s) => weeklyByMember.TryGetValue(s.MemberId, out var w) ? w.Rank : int.MaxValue;
