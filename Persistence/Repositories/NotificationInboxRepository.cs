@@ -10,6 +10,23 @@ public class NotificationInboxRepository : GenericRepository<NotificationInboxIt
 {
     public NotificationInboxRepository(ApplicationDbContext context) : base(context) { }
 
+    /// <summary>
+    /// Inserta y guarda. Si el guardado falla, la entidad se desvincula del rastreador antes de relanzar: de lo
+    /// contrario el siguiente Save() del mismo contexto reintentaria la fila invalida y fallaria tambien.
+    /// </summary>
+    public override async Task<bool> InsertAsync(NotificationInboxItem entity)
+    {
+        try
+        {
+            return await base.InsertAsync(entity);
+        }
+        catch (DbUpdateException)
+        {
+            _context.Entry(entity).State = EntityState.Detached;
+            throw;
+        }
+    }
+
     public async Task<IReadOnlyList<NotificationInboxItem>> GetByUserAsync(int userId, int take, DateTime? beforeUtc, CancellationToken ct = default)
     {
         var query = _dbSet.AsNoTracking()
@@ -91,13 +108,17 @@ public class NotificationInboxRepository : GenericRepository<NotificationInboxIt
         // cuentan una a una, pero UN push de resumen cuenta como 1 aunque marque N filas DIGEST_SENT:
         // todas las filas del mismo resumen comparten el instante PushedUtc, asi que se agrupan por
         // ese instante en vez de contarse por fila (sin cambios de esquema).
+        // Una fila SENT solo es un push real si su razon es ALLOWED o CRITICAL: en Shadow se guarda SENT
+        // aunque la politica la habria diferido, y esas filas no deben inflar el tope.
         var sentToday = await _dbSet
             .CountAsync(i =>
                 i.UserId == userId &&
                 i.Active &&
                 i.DateLocal == dateLocal &&
                 i.Category != NotificationCategories.Deadline &&
-                i.PushState == NotificationPushStates.Sent, ct);
+                i.PushState == NotificationPushStates.Sent &&
+                (i.DecisionReason == NotificationDecisionReasons.Allowed ||
+                 i.DecisionReason == NotificationDecisionReasons.Critical), ct);
 
         var digestPushesToday = await _dbSet
             .Where(i =>
@@ -116,11 +137,15 @@ public class NotificationInboxRepository : GenericRepository<NotificationInboxIt
     public async Task<DateTime?> GetLastPushedUtcAsync(int userId, string category, CancellationToken ct = default)
     {
         // Max de una secuencia vacia (sin pushes) es null; no lanza.
+        // Igual que CountPushedTodayAsync: un SENT solo cuenta si su razon es ALLOWED o CRITICAL.
         return await _dbSet.AsNoTracking()
             .Where(i => i.UserId == userId &&
                 i.Active &&
                 i.Category == category &&
-                (i.PushState == NotificationPushStates.Sent || i.PushState == NotificationPushStates.DigestSent))
+                ((i.PushState == NotificationPushStates.Sent &&
+                  (i.DecisionReason == NotificationDecisionReasons.Allowed ||
+                   i.DecisionReason == NotificationDecisionReasons.Critical)) ||
+                 i.PushState == NotificationPushStates.DigestSent))
             .MaxAsync(i => (DateTime?)i.PushedUtc, ct);
     }
 

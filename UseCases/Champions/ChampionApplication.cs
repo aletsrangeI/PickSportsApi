@@ -207,34 +207,55 @@ public class ChampionApplication : IChampionApplication
         int quinielaId,
         int seasonId)
     {
+        var sent = 0;
+
+        // Cada destinatario tiene su propio try: un fallo no corta el anuncio a los demás ni impide
+        // guardar Recipients con lo entregado (y así el anuncio no queda sin reintento silencioso).
+        sent += await DispatchAnnouncementToUserAsync(championContent, champion.UserId, announcement, quinielaId, seasonId);
+
+        // Los demás miembros reciben el anuncio general; el campeón nunca recibe los dos.
+        var otherUserIds = members
+            .Where(m => m.Id != champion.Id && m.UserId > 0 && m.UserId != champion.UserId)
+            .Select(m => m.UserId)
+            .Distinct()
+            .ToList();
+        foreach (var otherUserId in otherUserIds)
+        {
+            sent += await DispatchAnnouncementToUserAsync(generalContent, otherUserId, announcement, quinielaId, seasonId);
+        }
+
         try
         {
-            var sent = 0;
-            var championSummary = await _dispatcher.DispatchToUserAsync(
-                new NotificationRequest(champion.UserId, quinielaId, championContent));
-            sent += championSummary.PushesDelivered;
-
-            // Los demás miembros reciben el anuncio general; el campeón nunca recibe los dos.
-            var otherUserIds = members
-                .Where(m => m.Id != champion.Id && m.UserId > 0 && m.UserId != champion.UserId)
-                .Select(m => m.UserId)
-                .Distinct()
-                .ToList();
-            foreach (var otherUserId in otherUserIds)
-            {
-                var summary = await _dispatcher.DispatchToUserAsync(
-                    new NotificationRequest(otherUserId, quinielaId, generalContent));
-                sent += summary.PushesDelivered;
-            }
-
             announcement.Recipients = sent;
             await _unitOfWork.Save();
         }
         catch (Exception ex)
         {
             _logger?.LogError(
-                "[Champions] Error al enviar el anuncio {0} de la quiniela {1}, temporada {2}: {3}",
+                "[Champions] Error al guardar el conteo del anuncio {0} de la quiniela {1}, temporada {2}: {3}",
                 announcement.Kind, quinielaId, seasonId, ex.Message);
+        }
+    }
+
+    /// <summary>Envía el aviso a un solo usuario; un error se registra y devuelve 0 entregas.</summary>
+    private async Task<int> DispatchAnnouncementToUserAsync(
+        NotificationContent content,
+        int userId,
+        ChampionAnnouncement announcement,
+        int quinielaId,
+        int seasonId)
+    {
+        try
+        {
+            var summary = await _dispatcher.DispatchToUserAsync(new NotificationRequest(userId, quinielaId, content));
+            return summary.PushesDelivered;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(
+                "[Champions] Error al enviar el anuncio {0} de la quiniela {1}, temporada {2} al usuario {3}: {4}",
+                announcement.Kind, quinielaId, seasonId, userId, ex.Message);
+            return 0;
         }
     }
 

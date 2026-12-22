@@ -436,6 +436,25 @@ public class NotificationDispatcherTests
     }
 
     [Fact]
+    public async Task DispatchToUserAsync_ModoShadow_SaveLanzaNoPropagaYDevuelveElResumen()
+    {
+        // Arrange: el envio real ocurre y luego el guardado de la sombra explota.
+        ArrangeMode("Shadow");
+        _mockUow.Setup(u => u.Save(It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("boom al guardar la sombra"));
+        var request = new NotificationRequest(7, 5, WeekOpenContent(message: "Tu Jornada 5 está abierta"));
+        var dispatcher = CreateDispatcher(NoonUtc);
+
+        // Act: no debe lanzar, igual que el despacho por broadcast.
+        var summary = await dispatcher.DispatchToUserAsync(request);
+
+        // Assert: el push salio, el error quedo en el log y el resumen es el real del envio.
+        _sentToUsers.Should().HaveCount(1);
+        _mockLogger.Verify(l => l.LogError(It.Is<string>(m => m.Contains("sombra")), It.IsAny<object[]>()), Times.Once);
+        summary.Should().Be(new DispatchSummary(1, 1, 0, 0, 2));
+    }
+
+    [Fact]
     public async Task DispatchBroadcastAsync_ModoShadow_FalloAlRecolectarMiembrosNoRompeElEnvio()
     {
         // Arrange: la consulta de miembros explota despues de que el envio real ya ocurrio.
@@ -546,6 +565,82 @@ public class NotificationDispatcherTests
         _insertedItems.Should().HaveCount(1);
         _insertedItems[0].Message.Should().HaveLength(500);
         _insertedItems[0].Message.Should().Be(longMessage[..500]);
+    }
+
+    [Fact]
+    public async Task DispatchBroadcastAsync_ModoOn_MensajeConEmojiEnElCorte_NoDejaSustitutoAltoSuelto()
+    {
+        // Arrange: 499 letras + emoji (par sustituto en las posiciones 499 y 500) + texto. El corte de 500
+        // caeria a la mitad del par y PostgreSQL rechazaria el texto.
+        ArrangeMode("On");
+        ArrangeMembers(1, (7, true));
+        ArrangeQuinielaName(1, "Quiniela A");
+        var message = new string('x', 499) + "\U0001F600" + " mas texto";
+        var content = new NotificationContent(
+            NotificationCategories.WeekOpen, "WEEK_OPEN:w100", "Titulo corto", message, "/fixtures", null);
+        var dispatcher = CreateDispatcher(NoonUtc);
+
+        // Act
+        await dispatcher.DispatchBroadcastAsync(new NotificationBroadcast(new List<int> { 1 }, content));
+
+        // Assert: la bandeja mide 499 y no termina en sustituto alto.
+        _insertedItems.Should().HaveCount(1);
+        var saved = _insertedItems[0].Message;
+        saved.Length.Should().Be(499);
+        char.IsHighSurrogate(saved[^1]).Should().BeFalse();
+        saved.Should().Be(new string('x', 499));
+    }
+
+    [Fact]
+    public async Task DispatchBroadcastAsync_ModoOn_CamposLargos_SeRecortanARespetarLosMaximosDeLaBandeja()
+    {
+        // Arrange: titulo 250, url 350 y GroupKey 150 superan las columnas (200, 300 y 120).
+        ArrangeMode("On");
+        ArrangeMembers(1, (7, true));
+        ArrangeQuinielaName(1, "Quiniela A");
+        var content = new NotificationContent(
+            NotificationCategories.WeekOpen,
+            new string('G', 150),
+            new string('T', 250),
+            "Mensaje corto",
+            "/" + new string('u', 349),
+            null);
+        var dispatcher = CreateDispatcher(NoonUtc);
+
+        // Act
+        await dispatcher.DispatchBroadcastAsync(new NotificationBroadcast(new List<int> { 1 }, content));
+
+        // Assert: la bandeja guarda los maximos y la consolidacion consulta la GroupKey recortada.
+        _insertedItems.Should().HaveCount(1);
+        var item = _insertedItems[0];
+        item.Title.Should().Be(new string('T', 200));
+        item.Url.Should().Be("/" + new string('u', 299));
+        item.GroupKey.Should().Be(new string('G', 120));
+        _mockInbox.Verify(r => r.ExistsGroupAsync(7, new string('G', 120), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task DispatchBroadcastAsync_ModoOn_QuinielaIdsCsvLargo_NoPartaNingunId()
+    {
+        // Arrange: 120 quinielas del mismo usuario => CSV de ~599 caracteres, por encima de la columna (400).
+        ArrangeMode("On");
+        var quinielaIds = Enumerable.Range(1000, 120).ToList();
+        foreach (var quinielaId in quinielaIds)
+        {
+            ArrangeMembers(quinielaId, (7, true));
+        }
+
+        var dispatcher = CreateDispatcher(NoonUtc);
+
+        // Act
+        await dispatcher.DispatchBroadcastAsync(new NotificationBroadcast(quinielaIds, WeekOpenContent()));
+
+        // Assert: el CSV cabe en 400 y cada id es un entero completo de la lista original.
+        _insertedItems.Should().HaveCount(1);
+        var csv = _insertedItems[0].QuinielaIdsCsv;
+        csv.Length.Should().BeLessThanOrEqualTo(400);
+        csv.Length.Should().BeGreaterThan(0);
+        csv.Split(',').Should().OnlyContain(part => quinielaIds.Contains(int.Parse(part)));
     }
 
     [Fact]

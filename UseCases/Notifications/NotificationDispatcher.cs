@@ -70,11 +70,22 @@ public class NotificationDispatcher : INotificationDispatcher
         {
             // El envio real ocurre primero y exactamente como en Off; la sombra jamas lo condiciona.
             var summary = await DispatchToUserOffAsync(request, ct);
-            var users = new Dictionary<int, List<int>> { [request.UserId] = new List<int> { request.QuinielaId } };
-            var inserted = await RunShadowAsync(request.Content, users, consolidateNames: true, ct);
-            if (inserted > 0)
+
+            // Igual que en DispatchBroadcastAsync: un fallo al registrar la sombra solo se loggea.
+            try
             {
-                await _unitOfWork.Save(ct);
+                var users = new Dictionary<int, List<int>> { [request.UserId] = new List<int> { request.QuinielaId } };
+                var inserted = await RunShadowAsync(request.Content, users, consolidateNames: true, ct);
+                if (inserted > 0)
+                {
+                    await _unitOfWork.Save(ct);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    "[Notifications] No se pudo guardar la sombra del envio personal al usuario {0} para {1}: {2}",
+                    request.UserId, request.Content.GroupKey, ex.Message);
             }
 
             return summary;
@@ -635,9 +646,20 @@ public class NotificationDispatcher : INotificationDispatcher
         await _unitOfWork.NotificationInbox.InsertAsync(item);
     }
 
-    /// <summary>Recorta un texto al maximo de la columna.</summary>
-    private static string Truncate(string value, int maxLength) =>
-        value.Length <= maxLength ? value : value[..maxLength];
+    /// <summary>
+    /// Recorta un texto al maximo de la columna. Si el corte cae a la mitad de un par sustituto (emoji),
+    /// se corta un caracter antes: PostgreSQL rechaza un sustituto suelto.
+    /// </summary>
+    private static string Truncate(string value, int maxLength)
+    {
+        if (value.Length <= maxLength)
+        {
+            return value;
+        }
+
+        var cut = char.IsHighSurrogate(value[maxLength - 1]) ? maxLength - 1 : maxLength;
+        return value[..cut];
+    }
 
     /// <summary>Recorta un texto opcional al maximo de la columna. Null se conserva.</summary>
     private static string? TruncateOrNull(string? value, int maxLength) =>

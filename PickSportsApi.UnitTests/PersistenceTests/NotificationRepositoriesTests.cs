@@ -65,6 +65,12 @@ public class NotificationRepositoriesTests : IDisposable
         Active = active
     };
 
+    private static NotificationInboxItem ConRazon(NotificationInboxItem item, string reason)
+    {
+        item.DecisionReason = reason;
+        return item;
+    }
+
     // ---------- NotificationPreferenceRepository ----------
 
     [Fact]
@@ -205,6 +211,29 @@ public class NotificationRepositoriesTests : IDisposable
         items.Select(i => i.CreatedUtc).Should().BeInDescendingOrder();
         items.First().CreatedUtc.Should().Be(t3);
         items.Last().CreatedUtc.Should().Be(t1);
+    }
+
+    [Fact]
+    public async Task InsertAsync_FilaInvalidaFalla_ElSiguienteInsertValidoFunciona()
+    {
+        // Arrange: Title nulo viola el modelo; el guardado falla con DbUpdateException.
+        var invalid = NewItem(1);
+        invalid.Title = null!;
+
+        // Act
+        var act = () => _inbox.InsertAsync(invalid);
+
+        // Assert: el fallo se relanza y la fila invalida no queda rastreada como Added.
+        await act.Should().ThrowAsync<DbUpdateException>();
+        _context.Entry(invalid).State.Should().Be(EntityState.Detached);
+
+        // Act: mismo contexto, fila valida. Sin la desvinculacion, este Save reintentaria la fila invalida y fallaria.
+        var inserted = await _inbox.InsertAsync(NewItem(1));
+
+        // Assert
+        inserted.Should().BeTrue();
+        (await _context.NotificationInboxItems.CountAsync()).Should().Be(1);
+        (await _context.NotificationInboxItems.SingleAsync()).Title.Should().Be("Titulo");
     }
 
     [Fact]
@@ -371,6 +400,44 @@ public class NotificationRepositoriesTests : IDisposable
         // Assert
         lastResult.Should().Be(t2);
         lastRoundup.Should().BeNull(); // sin pushes de esa categoria: null, no excepcion
+    }
+
+    [Fact]
+    public async Task CountPushedTodayAsync_SentConRazonDiferida_NoCuentaComoPush()
+    {
+        // Arrange: en Shadow la fila queda SENT aunque la politica la habria diferido. Solo cuentan
+        // las SENT con razon ALLOWED o CRITICAL (lo que de verdad salio como push).
+        _context.NotificationInboxItems.AddRange(
+            ConRazon(NewItem(1, category: NotificationCategories.Result, pushState: NotificationPushStates.Sent, dateLocal: Today, pushedUtc: DateTime.UtcNow), NotificationDecisionReasons.Allowed),
+            ConRazon(NewItem(1, category: NotificationCategories.Social, pushState: NotificationPushStates.Sent, dateLocal: Today, pushedUtc: DateTime.UtcNow), NotificationDecisionReasons.Critical),
+            ConRazon(NewItem(1, category: NotificationCategories.Result, pushState: NotificationPushStates.Sent, dateLocal: Today, pushedUtc: DateTime.UtcNow), NotificationDecisionReasons.CategoryDigest),
+            ConRazon(NewItem(1, category: NotificationCategories.Result, pushState: NotificationPushStates.Sent, dateLocal: Today, pushedUtc: DateTime.UtcNow), NotificationDecisionReasons.Burst),
+            ConRazon(NewItem(1, category: NotificationCategories.Result, pushState: NotificationPushStates.Sent, dateLocal: Today, pushedUtc: DateTime.UtcNow), NotificationDecisionReasons.DailyCap));
+        await _context.SaveChangesAsync();
+
+        // Act
+        var count = await _inbox.CountPushedTodayAsync(1, Today);
+
+        // Assert
+        count.Should().Be(2); // ALLOWED y CRITICAL; CATEGORY_DIGEST, BURST y DAILY_CAP no cuentan
+    }
+
+    [Fact]
+    public async Task GetLastPushedUtcAsync_SentConRazonDiferida_NoCuentaComoPush()
+    {
+        // Arrange: la fila mas reciente quedo SENT pero la politica la difirio: no es un push real.
+        var t1 = new DateTime(2026, 11, 17, 10, 0, 0, DateTimeKind.Utc);
+        var t3 = new DateTime(2026, 11, 17, 12, 0, 0, DateTimeKind.Utc);
+        _context.NotificationInboxItems.AddRange(
+            ConRazon(NewItem(1, category: NotificationCategories.Result, pushState: NotificationPushStates.Sent, pushedUtc: t1), NotificationDecisionReasons.Allowed),
+            ConRazon(NewItem(1, category: NotificationCategories.Result, pushState: NotificationPushStates.Sent, pushedUtc: t3), NotificationDecisionReasons.CategoryDigest));
+        await _context.SaveChangesAsync();
+
+        // Act
+        var last = await _inbox.GetLastPushedUtcAsync(1, NotificationCategories.Result);
+
+        // Assert
+        last.Should().Be(t1);
     }
 
     [Fact]

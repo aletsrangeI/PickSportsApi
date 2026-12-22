@@ -520,10 +520,12 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
     }
 
     /// <summary>
-    /// REGLA 3 (parte 2): despacha UNA sola cartelera por día con TODAS las quinielas candidatas
-    /// (SPEC-030, spec 3.1): el dispatcher genera un push por usuario que nombra hasta 2 de sus
-    /// quinielas y "y N más", y la GroupKey ROUNDUP:{fecha} impide repetir la cartelera ese día.
-    /// El log de idempotencia sigue siendo uno por (jornada, quiniela) y conserva el nombre real.
+    /// REGLA 3 (parte 2): despacha UN broadcast de cartelera POR JORNADA (agrupando los candidatos por
+    /// Week.Id). Cada grupo lleva solo los partidos de esa jornada y solo las quinielas de ese grupo, así
+    /// que una quiniela de otra liga nunca recibe partidos ajenos. La GroupKey ROUNDUP:{fecha}:w{weekId}
+    /// impide repetir la cartelera de esa jornada ese día. En modo On, un usuario multi-liga que ya recibió
+    /// la cartelera de una jornada pasa su segundo aviso del día al resumen por la regla anti-ráfaga: es
+    /// lo esperado. El log de idempotencia sigue siendo uno por (jornada, quiniela) y conserva el nombre real.
     /// </summary>
     private async Task<int> DispatchMatchdayMorningRoundupAsync(
         List<RoundupCandidate> candidates,
@@ -537,43 +539,6 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
             return 0;
         }
 
-        // Cartelera única del día: los partidos de todos los candidatos, sin repetidos y por hora.
-        // Dos quinielas de la misma liga comparten jornada y partidos: no se listan dos veces.
-        var matchById = new Dictionary<int, Match>();
-        foreach (var candidate in candidates)
-        {
-            foreach (var match in candidate.MatchesToday)
-            {
-                matchById.TryAdd(match.Id, match);
-            }
-        }
-
-        var matchesToday = matchById.Values.OrderBy(m => m.DateUtc).ToList();
-
-        // Construir lista amigable de partidos con nombres reales de equipos
-        var matchSummaries = matchesToday.Select(m =>
-        {
-            var home = !string.IsNullOrWhiteSpace(m.HomeTeam?.Name) ? m.HomeTeam.Name : (m.HomeTeam?.Abbreviation ?? "Local");
-            var away = !string.IsNullOrWhiteSpace(m.AwayTeam?.Name) ? m.AwayTeam.Name : (m.AwayTeam?.Abbreviation ?? "Visita");
-            var matchLocal = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(m.DateUtc, DateTimeKind.Utc), tz);
-            return $"{home} vs {away} ({matchLocal.ToString("HH:mm", CultureInfo.InvariantCulture)})";
-        }).ToList();
-
-        string matchSentence;
-        if (matchesToday.Count == 1)
-        {
-            matchSentence = $"Hoy juega {matchSummaries[0]}";
-        }
-        else if (matchesToday.Count == 2)
-        {
-            matchSentence = $"Hoy juegan {matchSummaries[0]} y {matchSummaries[1]}";
-        }
-        else
-        {
-            var topMatches = string.Join(", ", matchSummaries.Take(2));
-            matchSentence = $"Hoy juegan {topMatches} y {matchesToday.Count - 2} más";
-        }
-
         var localNow = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, tz);
         var title = localNow.DayOfWeek switch
         {
@@ -584,43 +549,101 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
             _ => "💥 ¡Fútbol entre semana!"
         };
 
-        // SPEC-030: el token {quinielas} lo resuelve el dispatcher por usuario con sus quinielas del día.
-        var message = $"{matchSentence}. ¡Ponte cómodo y sigue la jornada en {{quinielas}}! 🍿";
-
-        var weekIds = candidates.Select(c => c.Week.Id).Distinct().OrderBy(id => id).ToList();
-        var content = new NotificationContent(
-            NotificationCategories.Roundup,
-            $"ROUNDUP:{todayDateStr}",
-            title,
-            message,
-            weekIds.Count == 1 ? $"/fixtures?weekId={weekIds[0]}" : "/fixtures",
-            new { type = "matchday_morning_roundup", weekIds, matchCount = matchesToday.Count });
-
-        var quinielaIds = candidates.Select(c => c.Quiniela.Id).Distinct().ToList();
-        var summary = await _dispatcher.DispatchBroadcastAsync(new NotificationBroadcast(quinielaIds, content), ct);
-        var delivered = summary.PushesDelivered;
-
-        foreach (var candidate in candidates)
+        // Un broadcast por jornada: cada grupo lleva solo sus partidos y solo sus quinielas.
+        var dispatched = 0;
+        foreach (var weekGroup in candidates.GroupBy(c => c.Week.Id).OrderBy(g => g.Key))
         {
-            await _unitOfWork.PushNotificationLogs.InsertAsync(new PushNotificationLog
+            var weekId = weekGroup.Key;
+            var groupCandidates = weekGroup.ToList();
+
+            // Partidos de esta jornada, sin repetidos (dos quinielas de la misma liga comparten jornada), por hora.
+            var matchById = new Dictionary<int, Match>();
+            foreach (var candidate in groupCandidates)
             {
-                NotificationType = "MATCHDAY_MORNING_ROUNDUP",
-                WeekId = candidate.Week.Id,
-                QuinielaId = candidate.Quiniela.Id,
-                UserId = null,
-                DateLocal = todayDateStr,
-                Title = title,
-                Message = $"{matchSentence}. ¡Ponte cómodo y sigue la jornada en {candidate.Quiniela.Name}! 🍿",
-                DeliveredCount = delivered,
-                SentAtUtc = nowUtc,
-                Active = true
-            });
+                foreach (var match in candidate.MatchesToday)
+                {
+                    matchById.TryAdd(match.Id, match);
+                }
+            }
+
+            var matchesToday = matchById.Values.OrderBy(m => m.DateUtc).ToList();
+            var matchSentence = BuildMatchSentence(matchesToday, tz);
+
+            // SPEC-030: el token {quinielas} lo resuelve el dispatcher por usuario con sus quinielas de esta jornada.
+            var content = new NotificationContent(
+                NotificationCategories.Roundup,
+                $"ROUNDUP:{todayDateStr}:w{weekId}",
+                title,
+                $"{matchSentence}. ¡Ponte cómodo y sigue la jornada en {{quinielas}}! 🍿",
+                $"/fixtures?weekId={weekId}",
+                new { type = "matchday_morning_roundup", weekIds = new[] { weekId }, matchCount = matchesToday.Count });
+
+            var quinielaIds = groupCandidates.Select(c => c.Quiniela.Id).Distinct().ToList();
+            DispatchSummary summary;
+            try
+            {
+                summary = await _dispatcher.DispatchBroadcastAsync(new NotificationBroadcast(quinielaIds, content), ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Una jornada fallida no bloquea a las demas; sin log de idempotencia, el siguiente ciclo la reintenta.
+                _logger.LogError("[QuinielaReminder] Fallo el despacho de la Cartelera de la Jornada {0}: {1}", weekId, ex.Message);
+                continue;
+            }
+
+            var delivered = summary.PushesDelivered;
+
+            foreach (var candidate in groupCandidates)
+            {
+                await _unitOfWork.PushNotificationLogs.InsertAsync(new PushNotificationLog
+                {
+                    NotificationType = "MATCHDAY_MORNING_ROUNDUP",
+                    WeekId = candidate.Week.Id,
+                    QuinielaId = candidate.Quiniela.Id,
+                    UserId = null,
+                    DateLocal = todayDateStr,
+                    Title = title,
+                    Message = $"{matchSentence}. ¡Ponte cómodo y sigue la jornada en {candidate.Quiniela.Name}! 🍿",
+                    DeliveredCount = delivered,
+                    SentAtUtc = nowUtc,
+                    Active = true
+                });
+            }
+
+            _logger.LogInformation("[QuinielaReminder] Cartelera matutina de la Jornada {0} enviada en {1} quiniela(s) ({2} entregados).",
+                weekId, quinielaIds.Count, delivered);
+            dispatched += groupCandidates.Count;
         }
 
-        _logger.LogInformation("[QuinielaReminder] Cartelera matutina de partidos enviada para {0} jornada(s) en {1} quiniela(s) ({2} entregados).",
-            weekIds.Count, quinielaIds.Count, delivered);
+        return dispatched;
+    }
 
-        return candidates.Count;
+    /// <summary>
+    /// Frase de la cartelera: "Hoy juega A vs B (HH:mm)", "Hoy juegan A y B" o "Hoy juegan A, B y N más".
+    /// Los nombres son los reales de los equipos (con abreviatura como respaldo).
+    /// </summary>
+    private static string BuildMatchSentence(IReadOnlyList<Match> matchesToday, TimeZoneInfo tz)
+    {
+        var matchSummaries = matchesToday.Select(m =>
+        {
+            var home = !string.IsNullOrWhiteSpace(m.HomeTeam?.Name) ? m.HomeTeam.Name : (m.HomeTeam?.Abbreviation ?? "Local");
+            var away = !string.IsNullOrWhiteSpace(m.AwayTeam?.Name) ? m.AwayTeam.Name : (m.AwayTeam?.Abbreviation ?? "Visita");
+            var matchLocal = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(m.DateUtc, DateTimeKind.Utc), tz);
+            return $"{home} vs {away} ({matchLocal.ToString("HH:mm", CultureInfo.InvariantCulture)})";
+        }).ToList();
+
+        if (matchesToday.Count == 1)
+        {
+            return $"Hoy juega {matchSummaries[0]}";
+        }
+
+        if (matchesToday.Count == 2)
+        {
+            return $"Hoy juegan {matchSummaries[0]} y {matchSummaries[1]}";
+        }
+
+        var topMatches = string.Join(", ", matchSummaries.Take(2));
+        return $"Hoy juegan {topMatches} y {matchesToday.Count - 2} más";
     }
 
     private async Task<int> ProcessLastHourPicksReminderAsync(

@@ -803,9 +803,9 @@ public class SeasonAdminApplicationTests
     [Fact]
     public async Task GetSeasonsAsync_LigaDeProveedorSinJornadasFijas_CuentaTodasLasJornadas()
     {
-        // Arrange: liga PANDASCORE con 20 jornadas; no se recorta por WeeksCount (SPEC-028)
+        // Arrange: liga PANDASCORE con WeeksCount 17 y 20 jornadas cargadas; no se recorta por WeeksCount (SPEC-028)
         const int pandaLeagueId = 90;
-        var pandaLeague = new League { Id = pandaLeagueId, Code = "lck", Name = "LCK", WeeksCount = 20, Provider = "PANDASCORE", Active = true };
+        var pandaLeague = new League { Id = pandaLeagueId, Code = "lck", Name = "LCK", WeeksCount = 17, Provider = "PANDASCORE", Active = true };
         _leagues.Setup(l => l.GetAllAsync()).ReturnsAsync(new List<League> { pandaLeague });
         _leagues.Setup(l => l.GetAsync(pandaLeagueId)).ReturnsAsync(pandaLeague);
         _seasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season>

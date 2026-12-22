@@ -382,7 +382,7 @@ public class QuinielaReminderApplicationTests
             It.Is<NotificationBroadcast>(b =>
                 b.QuinielaIds.SequenceEqual(new[] { 1 }) &&
                 b.Content.Category == NotificationCategories.Roundup &&
-                b.Content.GroupKey == "ROUNDUP:2026-10-03" &&
+                b.Content.GroupKey == "ROUNDUP:2026-10-03:w100" &&
                 b.Content.Title.Contains("Sábado de fútbol") &&
                 b.Content.Message.Contains("AME vs CHI")),
             It.IsAny<CancellationToken>()),
@@ -394,6 +394,157 @@ public class QuinielaReminderApplicationTests
             log.QuinielaId == 1 &&
             log.DateLocal == "2026-10-03")),
             Times.Once);
+    }
+
+    [Fact]
+    public async Task ProcessDailyReminders_DosLigasConPartidosHoy_CadaQuinielaRecibeSoloLosPartidosDeSuJornada()
+    {
+        // ARRANGE: Sábado 10:45 hora de México. Liga MX (quiniela 1, jornada 100) y NFL (quiniela 2,
+        // jornada 200) juegan hoy. Cada quiniela debe recibir SOLO los partidos de su propia jornada.
+        var saturdayUtc = new DateTime(2026, 10, 3, 16, 45, 0, DateTimeKind.Utc);
+
+        var quinielaMx = new Quiniela { Id = 1, LeagueId = 10, Name = "Quiniela MX", Active = true };
+        var quinielaNfl = new Quiniela { Id = 2, LeagueId = 20, Name = "Quiniela NFL", Active = true };
+        var seasonMx = new Season { Id = 5, LeagueId = 10, Active = true };
+        var seasonNfl = new Season { Id = 6, LeagueId = 20, Active = true };
+        var weekMx = new Week { Id = 100, SeasonId = 5, WeekNumber = 8, Status = "LOCKED", Active = true };
+        var weekNfl = new Week { Id = 200, SeasonId = 6, WeekNumber = 3, Status = "LOCKED", Active = true };
+        var matchMx = new DbMatch
+        {
+            Id = 50,
+            WeekId = 100,
+            DateUtc = new DateTime(2026, 10, 4, 1, 0, 0, DateTimeKind.Utc), // 19:00 hora de México de hoy
+            HomeTeam = new Team { Abbreviation = "AME" },
+            AwayTeam = new Team { Abbreviation = "CHI" }
+        };
+        var matchNfl = new DbMatch
+        {
+            Id = 60,
+            WeekId = 200,
+            DateUtc = new DateTime(2026, 10, 4, 0, 20, 0, DateTimeKind.Utc), // 18:20 hora de México de hoy
+            HomeTeam = new Team { Name = "Kansas City Chiefs" },
+            AwayTeam = new Team { Name = "Las Vegas Raiders" }
+        };
+
+        _mockQuinielas.Setup(q => q.GetAllAsync()).ReturnsAsync(new List<Quiniela> { quinielaMx, quinielaNfl });
+        _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season> { seasonMx, seasonNfl });
+        _mockWeeks.Setup(w => w.GetBySeasonIdAsync(5)).ReturnsAsync(new List<Week> { weekMx });
+        _mockWeeks.Setup(w => w.GetBySeasonIdAsync(6)).ReturnsAsync(new List<Week> { weekNfl });
+        _mockMatches.Setup(m => m.GetByWeekIdAsync(100)).ReturnsAsync(new List<DbMatch> { matchMx });
+        _mockMatches.Setup(m => m.GetByWeekIdAsync(200)).ReturnsAsync(new List<DbMatch> { matchNfl });
+        _mockLogs.Setup(l => l.HasNotificationBeenSentTodayAsync("MATCHDAY_MORNING_ROUNDUP", 100, 1, null, "2026-10-03", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        _mockLogs.Setup(l => l.HasNotificationBeenSentTodayAsync("MATCHDAY_MORNING_ROUNDUP", 200, 2, null, "2026-10-03", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        var service = CreateService();
+
+        // ACT
+        await service.ProcessDailyRemindersAsync(saturdayUtc);
+
+        // ASSERT: un broadcast por jornada; cada uno lleva solo su quiniela y sus partidos
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.Content.GroupKey == "ROUNDUP:2026-10-03:w100" &&
+                b.QuinielaIds.SequenceEqual(new[] { 1 }) &&
+                b.Content.Message.Contains("AME vs CHI") &&
+                !b.Content.Message.Contains("Chiefs") &&
+                b.Content.Url == "/fixtures?weekId=100"),
+            It.IsAny<CancellationToken>()),
+            Times.Once);
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.Content.GroupKey == "ROUNDUP:2026-10-03:w200" &&
+                b.QuinielaIds.SequenceEqual(new[] { 2 }) &&
+                b.Content.Message.Contains("Kansas City Chiefs vs Las Vegas Raiders") &&
+                !b.Content.Message.Contains("AME") &&
+                b.Content.Url == "/fixtures?weekId=200"),
+            It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        // El log de idempotencia sigue siendo uno por (jornada, quiniela) con el nombre real de la quiniela
+        _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log =>
+            log.NotificationType == "MATCHDAY_MORNING_ROUNDUP" &&
+            log.WeekId == 100 &&
+            log.QuinielaId == 1 &&
+            log.Message.Contains("Quiniela MX"))),
+            Times.Once);
+        _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log =>
+            log.NotificationType == "MATCHDAY_MORNING_ROUNDUP" &&
+            log.WeekId == 200 &&
+            log.QuinielaId == 2 &&
+            log.Message.Contains("Quiniela NFL"))),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task ProcessDailyReminders_DosJornadas_FallaElDespachoDeUna_LaOtraSeEnviaYSoloSeLogueaLaEnviada()
+    {
+        // ARRANGE: mismo escenario de sábado con Liga MX (jornada 100) y NFL (jornada 200). El despacho de la
+        // jornada 100 lanza; la jornada 200 debe seguir su curso, guardar su log y el ciclo debe completar.
+        var saturdayUtc = new DateTime(2026, 10, 3, 16, 45, 0, DateTimeKind.Utc);
+
+        var quinielaMx = new Quiniela { Id = 1, LeagueId = 10, Name = "Quiniela MX", Active = true };
+        var quinielaNfl = new Quiniela { Id = 2, LeagueId = 20, Name = "Quiniela NFL", Active = true };
+        var seasonMx = new Season { Id = 5, LeagueId = 10, Active = true };
+        var seasonNfl = new Season { Id = 6, LeagueId = 20, Active = true };
+        var weekMx = new Week { Id = 100, SeasonId = 5, WeekNumber = 8, Status = "LOCKED", Active = true };
+        var weekNfl = new Week { Id = 200, SeasonId = 6, WeekNumber = 3, Status = "LOCKED", Active = true };
+        var matchMx = new DbMatch
+        {
+            Id = 50,
+            WeekId = 100,
+            DateUtc = new DateTime(2026, 10, 4, 1, 0, 0, DateTimeKind.Utc),
+            HomeTeam = new Team { Abbreviation = "AME" },
+            AwayTeam = new Team { Abbreviation = "CHI" }
+        };
+        var matchNfl = new DbMatch
+        {
+            Id = 60,
+            WeekId = 200,
+            DateUtc = new DateTime(2026, 10, 4, 0, 20, 0, DateTimeKind.Utc),
+            HomeTeam = new Team { Name = "Kansas City Chiefs" },
+            AwayTeam = new Team { Name = "Las Vegas Raiders" }
+        };
+
+        _mockQuinielas.Setup(q => q.GetAllAsync()).ReturnsAsync(new List<Quiniela> { quinielaMx, quinielaNfl });
+        _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season> { seasonMx, seasonNfl });
+        _mockWeeks.Setup(w => w.GetBySeasonIdAsync(5)).ReturnsAsync(new List<Week> { weekMx });
+        _mockWeeks.Setup(w => w.GetBySeasonIdAsync(6)).ReturnsAsync(new List<Week> { weekNfl });
+        _mockMatches.Setup(m => m.GetByWeekIdAsync(100)).ReturnsAsync(new List<DbMatch> { matchMx });
+        _mockMatches.Setup(m => m.GetByWeekIdAsync(200)).ReturnsAsync(new List<DbMatch> { matchNfl });
+        _mockLogs.Setup(l => l.HasNotificationBeenSentTodayAsync("MATCHDAY_MORNING_ROUNDUP", 100, 1, null, "2026-10-03", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        _mockLogs.Setup(l => l.HasNotificationBeenSentTodayAsync("MATCHDAY_MORNING_ROUNDUP", 200, 2, null, "2026-10-03", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        // El despacho de la jornada 100 falla; el de la 200 usa el resumen por defecto del Arrange.
+        _mockDispatcher
+            .Setup(d => d.DispatchBroadcastAsync(
+                It.Is<NotificationBroadcast>(b => b.Content.GroupKey == "ROUNDUP:2026-10-03:w100"),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("fallo simulado del despacho"));
+
+        var service = CreateService();
+
+        // ACT
+        var sent = await service.ProcessDailyRemindersAsync(saturdayUtc);
+
+        // ASSERT: la jornada 200 se despacha y se registra; la 100 no deja log (se reintenta en el siguiente ciclo)
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.Content.GroupKey == "ROUNDUP:2026-10-03:w200" &&
+                b.QuinielaIds.SequenceEqual(new[] { 2 })),
+            It.IsAny<CancellationToken>()),
+            Times.Once);
+        _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log =>
+            log.NotificationType == "MATCHDAY_MORNING_ROUNDUP" && log.WeekId == 200 && log.QuinielaId == 2)),
+            Times.Once);
+        _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log =>
+            log.NotificationType == "MATCHDAY_MORNING_ROUNDUP" && log.WeekId == 100)),
+            Times.Never);
+        _mockUow.Verify(u => u.Save(It.IsAny<CancellationToken>()), Times.AtLeastOnce);
+        sent.Should().Be(1); // solo la jornada despachada cuenta
     }
 
     [Fact]
@@ -589,11 +740,13 @@ public class QuinielaReminderApplicationTests
         // ACT
         await service.ProcessDailyRemindersAsync(mondayUtc);
 
-        // ASSERT: el copy de Liga MX no cambia ni un carácter
+        // ASSERT: el copy de Liga MX no cambia ni un carácter; categoría y clave de la Liguilla fijadas
         _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
             It.Is<NotificationBroadcast>(b =>
                 b.Content.Title == "🏆 ¡Arrancó la Liguilla! Arma tu Pick'em" &&
-                b.Content.Message == "La fase regular terminó y ya están los equipos que pelean por el título. Ahora te toca a ti: en el Pick'em eliges quién avanza en cada llave hasta coronar al campeón de Quiniela Amigos. ¡Hazlo antes de que ruede el balón y demuestra que lo viste venir! ⚽"),
+                b.Content.Message == "La fase regular terminó y ya están los equipos que pelean por el título. Ahora te toca a ti: en el Pick'em eliges quién avanza en cada llave hasta coronar al campeón de Quiniela Amigos. ¡Hazlo antes de que ruede el balón y demuestra que lo viste venir! ⚽" &&
+                b.Content.Category == NotificationCategories.WeekOpen &&
+                b.Content.GroupKey == "WEEK_OPEN:liguilla:q1"),
             It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -1197,11 +1350,11 @@ public class QuinielaReminderApplicationTests
 
         // ASSERT: un solo push de cartelera que nombra ambas quinielas y una sola fila de bandeja
         // con la GroupKey del día agrupando las dos.
-        var roundup = sent.Where(s => s.UserId == 202 && s.Payload.Tag == "ROUNDUP:2026-10-03");
+        var roundup = sent.Where(s => s.UserId == 202 && s.Payload.Tag == "ROUNDUP:2026-10-03:w100");
         roundup.Should().ContainSingle();
         roundup.Should().OnlyContain(s => s.Payload.Message.Contains("Quiniela Amigos y Quiniela Trabajo"));
 
-        var inboxRoundup = inserted.Where(i => i.GroupKey == "ROUNDUP:2026-10-03");
+        var inboxRoundup = inserted.Where(i => i.GroupKey == "ROUNDUP:2026-10-03:w100");
         inboxRoundup.Should().ContainSingle();
         inboxRoundup.Should().OnlyContain(i =>
             i.PushState == NotificationPushStates.Sent &&

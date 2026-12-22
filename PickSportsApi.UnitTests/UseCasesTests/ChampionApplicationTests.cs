@@ -495,9 +495,88 @@ public class ChampionApplicationTests
 
         // Assert
         await act.Should().NotThrowAsync();
-        ctx.Logger.Verify(l => l.LogError(It.IsAny<string>(), It.IsAny<object[]>()), Times.Once);
+        // Un error por cada destinatario que falla (campeon y dos miembros); el anuncio se guarda igual
+        // antes del envio y al cerrar (Recipients con lo entregado).
+        ctx.Logger.Verify(l => l.LogError(It.IsAny<string>(), It.IsAny<object[]>()), Times.Exactly(3));
         ctx.Announcements.Verify(r => r.InsertAsync(It.Is<ChampionAnnouncement>(a => a.Kind == "QUINIELA_CHAMPION")), Times.Once);
-        ctx.Uow.Verify(u => u.Save(It.IsAny<CancellationToken>()), Times.Once);
+        ctx.Uow.Verify(u => u.Save(It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task AnnounceQuinielaChampion_SiFallaElPushDeUnMiembro_LosDemasRecibenElAvisoYSeGuardaElConteo()
+    {
+        // Arrange: el segundo destinatario (Beto) lanza; el campeon y Caro deben recibir igual.
+        var ctx = new Ctx();
+        ctx.SetupStandardQuinielaRace();
+        ChampionAnnouncement? inserted = null;
+        ctx.Announcements.Setup(r => r.InsertAsync(It.IsAny<ChampionAnnouncement>()))
+            .Callback<ChampionAnnouncement>(a => inserted = a)
+            .ReturnsAsync(true);
+        ctx.Push.Setup(p => p.DispatchToUserAsync(It.Is<NotificationRequest>(r => r.UserId == RivalUserId), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("push caido para Beto"));
+
+        // Act
+        var act = () => ctx.Sut.AnnounceQuinielaChampionAsync(QuinielaId, SeasonId);
+
+        // Assert
+        await act.Should().NotThrowAsync();
+        ctx.Push.Verify(p => p.DispatchToUserAsync(It.Is<NotificationRequest>(r => r.UserId == ChampionUserId), It.IsAny<CancellationToken>()), Times.Once);
+        ctx.Push.Verify(p => p.DispatchToUserAsync(It.Is<NotificationRequest>(r => r.UserId == ThirdUserId), It.IsAny<CancellationToken>()), Times.Once);
+        ctx.Logger.Verify(l => l.LogError(It.IsAny<string>(), It.IsAny<object[]>()), Times.Once);
+        inserted.Should().NotBeNull();
+        inserted!.Recipients.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task AnnounceQuinielaChampion_EnviaCategoriaStandingsYClaveDeGrupoDelCampeon()
+    {
+        // Arrange
+        var ctx = new Ctx();
+        ctx.SetupStandardQuinielaRace();
+        var groupKey = $"CHAMPION:QUINIELA_CHAMPION:q{QuinielaId}:s{SeasonId}:m{ChampionMemberId}";
+
+        // Act
+        await ctx.Sut.AnnounceQuinielaChampionAsync(QuinielaId, SeasonId);
+
+        // Assert: todos los avisos del anuncio van en la categoria Standings con la misma GroupKey
+        ctx.Push.Verify(p => p.DispatchToUserAsync(
+            It.Is<NotificationRequest>(r =>
+                r.UserId == ChampionUserId &&
+                r.Content.Category == NotificationCategories.Standings &&
+                r.Content.GroupKey == groupKey),
+            It.IsAny<CancellationToken>()), Times.Once);
+        ctx.Push.Verify(p => p.DispatchToUserAsync(
+            It.Is<NotificationRequest>(r =>
+                (r.UserId == RivalUserId || r.UserId == ThirdUserId) &&
+                r.Content.Category == NotificationCategories.Standings &&
+                r.Content.GroupKey == groupKey),
+            It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task AnnounceQuinielaChampion_OtroMiembroConElMismoUsuarioDelCampeon_NoRecibeElAvisoGeneral()
+    {
+        // Arrange: un segundo miembro comparte UserId con el campeon; ese usuario no debe recibir el general.
+        var ctx = new Ctx();
+        ctx.SetupStandardQuinielaRace();
+        ctx.MemberList.Add(new QuinielaMember
+        {
+            Id = 104, QuinielaId = QuinielaId, UserId = ChampionUserId, Alias = "Alex2", Active = true
+        });
+
+        // Act
+        await ctx.Sut.AnnounceQuinielaChampionAsync(QuinielaId, SeasonId);
+
+        // Assert: el usuario del campeon recibe solo su aviso personal; los otros dos reciben el general
+        ctx.Push.Verify(p => p.DispatchToUserAsync(
+            It.Is<NotificationRequest>(r => r.UserId == ChampionUserId && r.Content.Message.StartsWith("¡Campeón de Amigos!")),
+            It.IsAny<CancellationToken>()), Times.Once);
+        ctx.Push.Verify(p => p.DispatchToUserAsync(
+            It.Is<NotificationRequest>(r => r.UserId == ChampionUserId && r.Content.Message.StartsWith("¡Tenemos campeón")),
+            It.IsAny<CancellationToken>()), Times.Never);
+        ctx.Push.Verify(p => p.DispatchToUserAsync(
+            It.Is<NotificationRequest>(r => (r.UserId == RivalUserId || r.UserId == ThirdUserId) && r.Content.Message.StartsWith("¡Tenemos campeón")),
+            It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
     // ---------------------------------------------------------------- Escenario: reabrir y cerrar sin cambio
