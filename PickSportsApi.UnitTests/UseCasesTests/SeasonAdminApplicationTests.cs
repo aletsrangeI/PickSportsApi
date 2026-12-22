@@ -800,6 +800,44 @@ public class SeasonAdminApplicationTests
         dto.WeeksCount.Should().Be(17);
     }
 
+    [Fact]
+    public async Task GetSeasonsAsync_LigaDeProveedorSinJornadasFijas_CuentaTodasLasJornadas()
+    {
+        // Arrange: liga PANDASCORE con 20 jornadas; no se recorta por WeeksCount (SPEC-028)
+        const int pandaLeagueId = 90;
+        var pandaLeague = new League { Id = pandaLeagueId, Code = "lck", Name = "LCK", WeeksCount = 20, Provider = "PANDASCORE", Active = true };
+        _leagues.Setup(l => l.GetAllAsync()).ReturnsAsync(new List<League> { pandaLeague });
+        _leagues.Setup(l => l.GetAsync(pandaLeagueId)).ReturnsAsync(pandaLeague);
+        _seasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season>
+        {
+            MakeSeason(90, pandaLeagueId, 2026, 2, "LCK Summer 2026", current: true)
+        });
+        _weeks.Setup(w => w.GetBySeasonIdAsync(90)).ReturnsAsync(MakeWeeks(90, 20));
+
+        // Act
+        var result = await CreateSut().GetSeasonsAsync(pandaLeagueId);
+
+        // Assert
+        result.Data!.Single().WeeksCount.Should().Be(20);
+    }
+
+    [Fact]
+    public async Task GetSeasonsAsync_LigaEspnConMasJornadasQueSuTope_RecortaAlWeeksCount()
+    {
+        // Arrange: liga ESPN con WeeksCount 17 y 20 jornadas cargadas: el tope regular sigue aplicando
+        _seasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season>
+        {
+            MakeSeason(91, MxLeagueId, 2026, 2, "Apertura 2026", current: true)
+        });
+        _weeks.Setup(w => w.GetBySeasonIdAsync(91)).ReturnsAsync(MakeWeeks(91, 20));
+
+        // Act
+        var result = await CreateSut().GetSeasonsAsync(MxLeagueId);
+
+        // Assert
+        result.Data!.Single().WeeksCount.Should().Be(17);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

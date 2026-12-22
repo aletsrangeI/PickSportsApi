@@ -34,16 +34,34 @@ public class ModelIntegrityTests : IDisposable
 
         // Assert
         var sports = await _context.Sports.ToListAsync();
-        Assert.Equal(3, sports.Count);
+        Assert.Equal(4, sports.Count);
         Assert.Contains(sports, s => s.Code == "SOCCER" && s.HasDraw);
         Assert.Contains(sports, s => s.Code == "NFL" && !s.HasDraw);
         Assert.Contains(sports, s => s.Code == "HOCKEY" && !s.HasDraw);
+        Assert.Contains(sports, s => s.Code == "ESPORTS_LOL" && !s.HasDraw);
 
         var leagues = await _context.Leagues.ToListAsync();
-        Assert.Equal(5, leagues.Count);
+        Assert.Equal(11, leagues.Count);
         Assert.Contains(leagues, l => l.Code == "mex.1");
         Assert.Contains(leagues, l => l.Code == "nfl");
         Assert.Contains(leagues, l => l.Code == "nhl" && l.KnockoutFormatCode == "NHL_BEST_OF_7");
+
+        // SPEC-028: las seis ligas de League of Legends usan PandaScore y no tienen ruta de ESPN.
+        var providerLeagues = leagues.Where(l => l.Provider == "PANDASCORE").ToList();
+        Assert.Equal(6, providerLeagues.Count);
+        Assert.All(providerLeagues, l => Assert.Equal(string.Empty, l.EspnApiPath));
+        Assert.Contains(providerLeagues, l => l.Code == "lck");
+        Assert.Contains(providerLeagues, l => l.Code == "lec");
+        Assert.Contains(providerLeagues, l => l.Code == "lcs");
+        Assert.Contains(providerLeagues, l => l.Code == "msi");
+        Assert.Contains(providerLeagues, l => l.Code == "worlds");
+        Assert.Contains(providerLeagues, l => l.Code == "first-stand");
+
+        var providerLeagueIds = providerLeagues
+            .Select(l => l.ProviderLeagueId!.Value)
+            .OrderBy(id => id)
+            .ToList();
+        Assert.Equal(new long[] { 293L, 297L, 300L, 4197L, 4198L, 5369L }, providerLeagueIds);
 
         var admin = await _context.Users.FirstOrDefaultAsync(u => u.Email == "admin@picksports.local");
         Assert.NotNull(admin);

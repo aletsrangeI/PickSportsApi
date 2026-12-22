@@ -31,6 +31,8 @@ public class Match : BaseAuditableEntity
     public string? Broadcasters { get; set; }
     /// <summary>Origen de <see cref="Broadcasters"/>: "RULE" | "LIGAMX" | "MANUAL".</summary>
     public string? BroadcastersSource { get; set; }
+    /// <summary>Número máximo de juegos de la serie (mejor de N); 1 por defecto.</summary>
+    public int BestOf { get; set; } = 1;
 
     public Week Week { get; set; } = null!;
     public Team HomeTeam { get; set; } = null!;

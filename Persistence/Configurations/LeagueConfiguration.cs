@@ -1,3 +1,4 @@
+using Domain.Common;
 using Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -19,8 +20,13 @@ public class LeagueConfiguration : IEntityTypeConfiguration<League>
         builder.Property(l => l.WeekDurationDays).HasDefaultValue(7);
         builder.Property(l => l.SportKey).HasMaxLength(20).HasDefaultValue("soccer");
         builder.Property(l => l.KnockoutFormatCode).HasMaxLength(40);
+        builder.Property(l => l.Provider).HasMaxLength(20).IsRequired().HasDefaultValue(ProviderCodes.Espn);
+        builder.Property(l => l.ProviderLeagueId).IsRequired(false);
 
         builder.HasIndex(l => l.Code).IsUnique();
+        builder.HasIndex(l => new { l.Provider, l.ProviderLeagueId })
+            .IsUnique()
+            .HasFilter("\"ProviderLeagueId\" IS NOT NULL");
 
         builder.HasOne(l => l.Sport)
             .WithMany(s => s.Leagues)

@@ -1,3 +1,4 @@
+using Domain.Common;
 using Domain.Entities;
 using Interface.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -31,5 +32,13 @@ public class LeagueRepository : GenericRepository<League>, ILeagueRepository
             .OrderBy(l => l.Sport.Name)
             .ThenBy(l => l.Name)
             .ToListAsync();
+    }
+
+    public async Task<League?> GetByProviderLeagueIdAsync(long providerLeagueId)
+    {
+        return await _dbSet.AsNoTracking()
+            .FirstOrDefaultAsync(l => l.Active
+                && l.Provider == ProviderCodes.PandaScore
+                && l.ProviderLeagueId == providerLeagueId);
     }
 }

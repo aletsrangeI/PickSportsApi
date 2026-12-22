@@ -100,6 +100,22 @@ public class DatabaseInitializer
             await _context.SaveChangesAsync();
         }
 
+        var esportsLol = await _context.Sports.FirstOrDefaultAsync(s => s.Code == "ESPORTS_LOL");
+        if (esportsLol == null)
+        {
+            esportsLol = new Sport
+            {
+                Code = "ESPORTS_LOL",
+                Name = "League of Legends",
+                HasDraw = false,
+                Icon = "esports",
+                Active = true,
+                Created = DateTime.UtcNow
+            };
+            await _context.Sports.AddAsync(esportsLol);
+            await _context.SaveChangesAsync();
+        }
+
         // 2. Ligas
         var leaguesToSeed = new[]
         {
@@ -142,6 +158,45 @@ public class DatabaseInitializer
             nhlLeague.KnockoutFormatCode = KnockoutFormatCodes.NhlBestOf7;
             await _context.SaveChangesAsync();
         }
+
+        // 2.b Ligas de proveedor (PandaScore / League of Legends). Idempotente por Code.
+        var providerLeaguesToSeed = new[]
+        {
+            new { Code = "lck", Name = "LCK", ProviderLeagueId = 293L, KnockoutFormatCode = (string?)KnockoutFormatCodes.LolDoubleElim },
+            new { Code = "lec", Name = "LEC", ProviderLeagueId = 4197L, KnockoutFormatCode = (string?)KnockoutFormatCodes.LolDoubleElim },
+            new { Code = "lcs", Name = "LCS", ProviderLeagueId = 4198L, KnockoutFormatCode = (string?)KnockoutFormatCodes.LolDoubleElim },
+            new { Code = "msi", Name = "Mid-Season Invitational", ProviderLeagueId = 300L, KnockoutFormatCode = (string?)KnockoutFormatCodes.LolDoubleElim },
+            new { Code = "worlds", Name = "Worlds", ProviderLeagueId = 297L, KnockoutFormatCode = (string?)KnockoutFormatCodes.LolSingleElim },
+            new { Code = "first-stand", Name = "First Stand", ProviderLeagueId = 5369L, KnockoutFormatCode = (string?)null }
+        };
+
+        foreach (var l in providerLeaguesToSeed)
+        {
+            var existingProviderLeague = await _context.Leagues.FirstOrDefaultAsync(x => x.Code == l.Code);
+            if (existingProviderLeague == null)
+            {
+                await _context.Leagues.AddAsync(new League
+                {
+                    SportId = esportsLol.Id,
+                    Code = l.Code,
+                    Name = l.Name,
+                    EspnApiPath = string.Empty,
+                    SportKey = "esports",
+                    WeeksCount = 0,
+                    Provider = ProviderCodes.PandaScore,
+                    ProviderLeagueId = l.ProviderLeagueId,
+                    KnockoutFormatCode = l.KnockoutFormatCode,
+                    Active = true,
+                    Created = DateTime.UtcNow
+                });
+            }
+            else if (existingProviderLeague.KnockoutFormatCode == null && l.KnockoutFormatCode != null)
+            {
+                existingProviderLeague.KnockoutFormatCode = l.KnockoutFormatCode;
+            }
+        }
+
+        await _context.SaveChangesAsync();
 
         // 3. Temporadas activas (Liga MX tiene 2 torneos anuales: Clausura y Apertura)
         var ligaMx = await _context.Leagues.FirstOrDefaultAsync(l => l.Code == "mex.1");

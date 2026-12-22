@@ -27,6 +27,15 @@ public class WeekRepository : GenericRepository<Week>, IWeekRepository
             .ToListAsync();
     }
 
+    public async Task<IReadOnlyList<Week>> GetBySeasonAsync(int seasonId)
+    {
+        return await _dbSet.AsNoTracking()
+            .Include(w => w.Matches)
+            .Where(w => w.SeasonId == seasonId && w.Active)
+            .OrderBy(w => w.WeekNumber)
+            .ToListAsync();
+    }
+
     public async Task<Week?> GetCurrentWeekAsync(int seasonId)
     {
         // La semana activa preferentemente PUBLISHED o LOCKED, o la más cercana a hoy

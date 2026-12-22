@@ -26,6 +26,13 @@ public interface IUnitOfWork : IDisposable
     IDuelRepository Duels { get; }
     IChampionAnnouncementRepository ChampionAnnouncements { get; }
     IQuinielaChampionCupRepository ChampionCups { get; }
+    ICompetitionStageRepository Stages { get; }
+    IProviderSyncStateRepository ProviderSyncStates { get; }
+
+    // SPEC-030: politica de notificaciones
+    INotificationPreferenceRepository NotificationPreferences { get; }
+    IQuinielaNotificationSettingRepository QuinielaNotificationSettings { get; }
+    INotificationInboxRepository NotificationInbox { get; }
 
     // Dynamic Form Repositories
     ICatalogoRepository Catalogos { get; }

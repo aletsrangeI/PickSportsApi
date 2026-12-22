@@ -15,6 +15,11 @@ public class TeamRepository : GenericRepository<Team>, ITeamRepository
             .FirstOrDefaultAsync(t => t.LeagueId == leagueId && t.EspnTeamId == espnTeamId);
     }
 
+    public async Task<Team?> GetByEspnTeamIdAsync(int leagueId, string espnTeamId)
+    {
+        return await GetByEspnIdAsync(leagueId, espnTeamId);
+    }
+
     public async Task<IEnumerable<Team>> GetByLeagueIdAsync(int leagueId)
     {
         return await _dbSet.AsNoTracking()

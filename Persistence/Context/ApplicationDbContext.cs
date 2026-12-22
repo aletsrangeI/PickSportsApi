@@ -49,6 +49,13 @@ public class ApplicationDbContext : DbContext
     public DbSet<LiguillaNode> LiguillaNodes { get; set; }
     public DbSet<LiguillaBracket> LiguillaBrackets { get; set; }
     public DbSet<LiguillaBracketPick> LiguillaBracketPicks { get; set; }
+    public DbSet<CompetitionStage> CompetitionStages { get; set; }
+    public DbSet<ProviderSyncState> ProviderSyncStates { get; set; }
+
+    // SPEC-030: politica de notificaciones
+    public DbSet<NotificationPreference> NotificationPreferences { get; set; }
+    public DbSet<QuinielaNotificationSetting> QuinielaNotificationSettings { get; set; }
+    public DbSet<NotificationInboxItem> NotificationInboxItems { get; set; }
 
     // Custom Events DbSets
     public DbSet<EventGroup> EventGroups { get; set; }

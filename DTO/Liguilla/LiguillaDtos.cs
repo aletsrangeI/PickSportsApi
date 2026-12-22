@@ -23,6 +23,19 @@ public class LiguillaNodeDto
     public DateTime? ResolvedAtUtc { get; set; }
     public DateTime? KickoffUtc { get; set; }
     public string? Conference { get; set; }
+
+    /// <summary>SPEC-028: etiqueta del nodo ("Semifinal superior"); null en formatos fijos.</summary>
+    public string? Label { get; set; }
+    /// <summary>SPEC-028: "upper" | "lower" | null (formatos fijos y llaves de eliminacion simple).</summary>
+    public string? Side { get; set; }
+    /// <summary>SPEC-028: aristas entrantes por numero de nodo; vacio en formatos fijos.</summary>
+    public List<LiguillaNodeEdgeDto> Incoming { get; set; } = new();
+}
+
+public class LiguillaNodeEdgeDto
+{
+    public int FromNodeNumber { get; set; }
+    public string Kind { get; set; } = string.Empty; // "winner" | "loser"
 }
 
 public class SubmitLiguillaBracketDto
@@ -78,6 +91,8 @@ public class LiguillaRoundDto
     public int WinnersToPick { get; set; }
     public int PointsPerHit { get; set; }
     public int NodeCount { get; set; }
+    /// <summary>SPEC-028: etiqueta visible de la ronda ("Semifinales"); null en formatos fijos (el cliente usa su diccionario).</summary>
+    public string? Label { get; set; }
 }
 
 public class LiguillaOverviewDto

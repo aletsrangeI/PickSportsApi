@@ -2,8 +2,10 @@ using Domain.Entities;
 using DTO.Quiniela;
 using Interface.Mapping;
 using Interface.Persistence;
+using Microsoft.Extensions.Options;
 using Moq;
 using UseCases.Common.Mapping;
+using UseCases.Esports;
 using UseCases.Quinielas;
 using Validator.Quiniela;
 
@@ -386,4 +388,53 @@ public class QuinielaApplicationTests
         Assert.Equal("NFL", list[1].Name);
         Assert.Equal("Fútbol Americano", list[1].SportName);
     }
+
+    [Fact]
+    public async Task GetActiveLeaguesAsync_ConPandaScoreApagadoOSinOpciones_SoloDevuelveLasLigasEspn()
+    {
+        // Arrange: dos ligas ESPN y una de PandaScore activa
+        _unitOfWorkMock.Setup(u => u.Leagues.GetActiveLeaguesWithSportAsync()).ReturnsAsync(LigasMixtas());
+
+        // Act: sin opciones (null) y con la integración apagada
+        var sinOpciones = await new QuinielaApplication(_unitOfWorkMock.Object, _mapper, _createValidator, _joinValidator)
+            .GetActiveLeaguesAsync();
+        var apagado = await new QuinielaApplication(_unitOfWorkMock.Object, _mapper, _createValidator, _joinValidator,
+                pandaScoreOptions: Options.Create(new PandaScoreOptions { Enabled = false }))
+            .GetActiveLeaguesAsync();
+
+        // Assert: la liga de proveedor no se ofrece sin integración
+        Assert.Equal(new[] { "Liga MX", "NFL" }, sinOpciones.Data!.Select(l => l.Name));
+        Assert.Equal(new[] { "Liga MX", "NFL" }, apagado.Data!.Select(l => l.Name));
+    }
+
+    [Fact]
+    public async Task GetActiveLeaguesAsync_ConPandaScoreEncendido_DevuelveTambienLasLigasDeProveedor()
+    {
+        // Arrange
+        _unitOfWorkMock.Setup(u => u.Leagues.GetActiveLeaguesWithSportAsync()).ReturnsAsync(LigasMixtas());
+        var app = new QuinielaApplication(_unitOfWorkMock.Object, _mapper, _createValidator, _joinValidator,
+            pandaScoreOptions: Options.Create(new PandaScoreOptions { Enabled = true }));
+
+        // Act
+        var result = await app.GetActiveLeaguesAsync();
+
+        // Assert
+        Assert.Equal(new[] { "Liga MX", "NFL", "LCK" }, result.Data!.Select(l => l.Name));
+    }
+
+    private static List<League> LigasMixtas() => new()
+    {
+        new League { Id = 1, Code = "mex.1", Name = "Liga MX", SportId = 1, Sport = new Sport { Id = 1, Name = "Fútbol" }, Active = true },
+        new League { Id = 4, Code = "nfl", Name = "NFL", SportId = 2, Sport = new Sport { Id = 2, Name = "Fútbol Americano" }, Active = true },
+        new League
+        {
+            Id = 293, Code = "lck", Name = "LCK", SportId = 3,
+            Sport = new Sport { Id = 3, Name = "Esports" },
+            Provider = Domain.Common.ProviderCodes.PandaScore,
+            ProviderLeagueId = 293,
+            EspnApiPath = string.Empty,
+            WeeksCount = 0,
+            Active = true
+        }
+    };
 }

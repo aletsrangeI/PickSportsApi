@@ -212,6 +212,22 @@ public class DuelApplicationTests
     }
 
     [Fact]
+    public async Task Schedule_LigaDeProveedorConWeeksCount17_FallaConMensajeDeJornadas()
+    {
+        // Arrange: PANDASCORE no tiene jornadas regulares numeradas aunque WeeksCount quede en 17 por el default de la columna
+        var ctx = new Ctx().WithMembers(4).WithMembership(OwnerUserId, "OWNER");
+        ctx.Uow.Setup(u => u.Leagues.GetAsync(LeagueId))
+            .ReturnsAsync(new League { Id = LeagueId, WeeksCount = 17, Provider = "PANDASCORE" });
+
+        // Act
+        var result = await ctx.Sut.ScheduleAsync(QuinielaId, OwnerUserId);
+
+        // Assert
+        result.isSuccess.Should().BeFalse();
+        result.Message.Should().Be("La liga no tiene jornadas regulares definidas.");
+    }
+
+    [Fact]
     public async Task Schedule_MenosDeDosMiembros_Falla()
     {
         var ctx = new Ctx().WithMembers(1).WithMembership(OwnerUserId, "OWNER");

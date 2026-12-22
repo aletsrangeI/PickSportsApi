@@ -17,6 +17,16 @@ public class MatchRepository : GenericRepository<Match>, IMatchRepository
             .FirstOrDefaultAsync(m => m.EspnGameId == espnGameId);
     }
 
+    public async Task<IReadOnlyList<Match>> GetByEspnGameIdsAsync(IEnumerable<string> espnGameIds)
+    {
+        var ids = espnGameIds.ToList();
+        return await _dbSet.AsNoTracking()
+            .Include(m => m.HomeTeam)
+            .Include(m => m.AwayTeam)
+            .Where(m => ids.Contains(m.EspnGameId))
+            .ToListAsync();
+    }
+
     public async Task<Match?> GetByIdWithTeamsAsync(int id)
     {
         return await _dbSet

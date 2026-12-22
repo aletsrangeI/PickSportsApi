@@ -1,7 +1,7 @@
 using Common;
+using Domain.Common;
 using Domain.Entities;
 using DTO.Champions;
-using DTO.Notifications;
 using DTO.Scoring;
 using Interface.Persistence;
 using Interface.UseCases;
@@ -23,18 +23,18 @@ public class ChampionApplication : IChampionApplication
 
     private readonly IUnitOfWork _unitOfWork;
     private readonly ScoringEngine _scoringEngine;
-    private readonly IWebPushNotificationService _pushNotificationService;
+    private readonly INotificationDispatcher _dispatcher;
     private readonly IAppLogger<ChampionApplication>? _logger;
 
     public ChampionApplication(
         IUnitOfWork unitOfWork,
         ScoringEngine scoringEngine,
-        IWebPushNotificationService pushNotificationService,
+        INotificationDispatcher dispatcher,
         IAppLogger<ChampionApplication>? logger = null)
     {
         _unitOfWork = unitOfWork;
         _scoringEngine = scoringEngine;
-        _pushNotificationService = pushNotificationService;
+        _dispatcher = dispatcher;
         _logger = logger;
     }
 
@@ -123,14 +123,14 @@ public class ChampionApplication : IChampionApplication
         if (announcement == null) return;
 
         var cupName = NormalizeText(info.CupName) ?? "la corona";
-        var generalPayload = BuildPayload(
+        var generalContent = BuildContent(
             $"¡Ya hay campeón de los duelos! {champion.Alias} se lleva {cupName} en {quiniela.Name}.",
-            DuelChampionKind, quinielaId, seasonId);
-        var championPayload = BuildPayload(
+            DuelChampionKind, quinielaId, seasonId, champion.Id);
+        var championContent = BuildContent(
             $"¡Ganaste los duelos de {quiniela.Name}! Define tu copa y el castigo.",
-            DuelChampionKind, quinielaId, seasonId);
+            DuelChampionKind, quinielaId, seasonId, champion.Id);
 
-        await SendAnnouncementPushesAsync(announcement, champion, members, championPayload, generalPayload, quinielaId, seasonId);
+        await SendAnnouncementPushesAsync(announcement, champion, members, championContent, generalContent, quinielaId, seasonId);
     }
 
     public async Task AnnounceQuinielaChampionAsync(int quinielaId, int seasonId)
@@ -154,14 +154,14 @@ public class ChampionApplication : IChampionApplication
             quinielaId, seasonId, QuinielaChampionKind, champion.Id);
         if (announcement == null) return;
 
-        var generalPayload = BuildPayload(
+        var generalContent = BuildContent(
             $"¡Tenemos campeón de {quiniela.Name}! {champion.Alias} gana la temporada con {championStanding.Hits} aciertos.",
-            QuinielaChampionKind, quinielaId, seasonId);
-        var championPayload = BuildPayload(
+            QuinielaChampionKind, quinielaId, seasonId, champion.Id);
+        var championContent = BuildContent(
             $"¡Campeón de {quiniela.Name}! Tu carta ya está en el Salón de Campeones.",
-            QuinielaChampionKind, quinielaId, seasonId);
+            QuinielaChampionKind, quinielaId, seasonId, champion.Id);
 
-        await SendAnnouncementPushesAsync(announcement, champion, general.Members, championPayload, generalPayload, quinielaId, seasonId);
+        await SendAnnouncementPushesAsync(announcement, champion, general.Members, championContent, generalContent, quinielaId, seasonId);
     }
 
     private async Task<ChampionAnnouncement?> PrepareAnnouncementAsync(int quinielaId, int seasonId, string kind, int championMemberId)
@@ -202,24 +202,29 @@ public class ChampionApplication : IChampionApplication
         ChampionAnnouncement announcement,
         QuinielaMember champion,
         IReadOnlyList<QuinielaMember> members,
-        PushNotificationPayload championPayload,
-        PushNotificationPayload generalPayload,
+        NotificationContent championContent,
+        NotificationContent generalContent,
         int quinielaId,
         int seasonId)
     {
         try
         {
             var sent = 0;
-            sent += await _pushNotificationService.SendNotificationToUserAsync(champion.UserId, championPayload);
+            var championSummary = await _dispatcher.DispatchToUserAsync(
+                new NotificationRequest(champion.UserId, quinielaId, championContent));
+            sent += championSummary.PushesDelivered;
 
+            // Los demás miembros reciben el anuncio general; el campeón nunca recibe los dos.
             var otherUserIds = members
-                .Where(m => m.Id != champion.Id && m.UserId > 0)
+                .Where(m => m.Id != champion.Id && m.UserId > 0 && m.UserId != champion.UserId)
                 .Select(m => m.UserId)
                 .Distinct()
                 .ToList();
-            if (otherUserIds.Count > 0)
+            foreach (var otherUserId in otherUserIds)
             {
-                sent += await _pushNotificationService.SendNotificationToUsersAsync(otherUserIds, generalPayload);
+                var summary = await _dispatcher.DispatchToUserAsync(
+                    new NotificationRequest(otherUserId, quinielaId, generalContent));
+                sent += summary.PushesDelivered;
             }
 
             announcement.Recipients = sent;
@@ -233,12 +238,14 @@ public class ChampionApplication : IChampionApplication
         }
     }
 
-    private static PushNotificationPayload BuildPayload(string message, string kind, int quinielaId, int seasonId)
+    private static NotificationContent BuildContent(string message, string kind, int quinielaId, int seasonId, int championMemberId)
         => new(
-            Title: "Salón de Campeones",
-            Message: message,
-            Url: PushUrl,
-            Data: new { type = kind, quinielaId, seasonId });
+            NotificationCategories.Standings,
+            $"CHAMPION:{kind}:q{quinielaId}:s{seasonId}:m{championMemberId}",
+            "Salón de Campeones",
+            message,
+            PushUrl,
+            new { type = kind, quinielaId, seasonId });
 
     // ---------------------------------------------------------------- Copa del campeon de la quiniela
 

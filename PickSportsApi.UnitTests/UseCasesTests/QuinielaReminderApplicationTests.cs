@@ -1,10 +1,12 @@
 using Common;
+using Domain.Common;
 using Domain.Entities;
 using DTO.Notifications;
 using FluentAssertions;
 using Interface.Persistence;
 using Interface.UseCases;
 using Interface.UseCases.Knockout;
+using Microsoft.Extensions.Configuration;
 using Moq;
 using UseCases.Liguilla;
 using UseCases.Liguilla.Strategies;
@@ -21,7 +23,7 @@ public class QuinielaReminderApplicationTests
     private const string FmfLiguillaFormatCode = "FMF_LIGUILLA";
 
     private readonly Mock<IUnitOfWork> _mockUow = new();
-    private readonly Mock<IWebPushNotificationService> _mockWebPush = new();
+    private readonly Mock<INotificationDispatcher> _mockDispatcher = new();
     private readonly Mock<IAppLogger<QuinielaReminderApplication>> _mockLogger = new();
 
     private readonly Mock<IQuinielaRepository> _mockQuinielas = new();
@@ -47,13 +49,21 @@ public class QuinielaReminderApplicationTests
         _mockUow.Setup(u => u.Picks).Returns(_mockPicks.Object);
         _mockUow.Setup(u => u.PushNotificationLogs).Returns(_mockLogs.Object);
 
+        // SPEC-030: los envíos pasan por el dispatcher; por defecto devuelve un resumen con 1 entrega.
+        _mockDispatcher
+            .Setup(d => d.DispatchBroadcastAsync(It.IsAny<NotificationBroadcast>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DispatchSummary(1, 1, 0, 0, 1));
+        _mockDispatcher
+            .Setup(d => d.DispatchToUserAsync(It.IsAny<NotificationRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DispatchSummary(1, 1, 0, 0, 1));
+
         // SPEC-027: fixture por defecto de la liga de la quiniela (Liga MX, Liguilla, 17 jornadas regulares)
         _mockLeagues.Setup(l => l.GetAsync(LeagueId))
             .ReturnsAsync(new League { Id = LeagueId, KnockoutFormatCode = FmfLiguillaFormatCode, WeeksCount = FmfLiguillaWeeksCount });
     }
 
     private QuinielaReminderApplication CreateService() =>
-        new(_mockUow.Object, _mockWebPush.Object, _mockLogger.Object, new KnockoutStrategyResolver(new IKnockoutFormatStrategy[]
+        new(_mockUow.Object, _mockDispatcher.Object, _mockLogger.Object, new KnockoutStrategyResolver(new IKnockoutFormatStrategy[]
         {
             new FmfLiguillaStrategy(), new NhlBestOfSevenStrategy(), new NflReseededStrategy(), new UefaTwoLegStrategy()
         }));
@@ -123,8 +133,6 @@ public class QuinielaReminderApplicationTests
 
         _mockLogs.Setup(l => l.HasWeekOpenedBeenSentAsync(100, 1, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
-        _mockWebPush.Setup(w => w.SendNotificationToQuinielaAsync(1, It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(3);
 
         var service = CreateService();
 
@@ -133,9 +141,13 @@ public class QuinielaReminderApplicationTests
 
         // ASSERT
         Assert.True(count > 0);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
-            1,
-            It.Is<PushNotificationPayload>(p => p.Title.Contains("disponible") && p.Message.Contains("Jornada 8")),
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.QuinielaIds.SequenceEqual(new[] { 1 }) &&
+                b.Content.Category == NotificationCategories.WeekOpen &&
+                b.Content.GroupKey == "WEEK_OPEN:w100" &&
+                b.Content.Title.Contains("disponible") &&
+                b.Content.Message.Contains("Jornada 8")),
             It.IsAny<CancellationToken>()),
             Times.Once);
 
@@ -162,8 +174,6 @@ public class QuinielaReminderApplicationTests
         _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season> { seasonOwn, seasonOther });
         _mockWeeks.Setup(w => w.GetBySeasonIdAsync(5)).ReturnsAsync(new List<Week> { weekOwn });
         _mockWeeks.Setup(w => w.GetBySeasonIdAsync(6)).ReturnsAsync(new List<Week> { weekOther });
-        _mockWebPush.Setup(w => w.SendNotificationToQuinielaAsync(1, It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(2);
 
         var service = CreateService();
 
@@ -175,8 +185,9 @@ public class QuinielaReminderApplicationTests
             log.NotificationType == "WEEK_OPENED" && log.WeekId == 100 && log.QuinielaId == 1)), Times.Once);
         _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log => log.WeekId == 200)), Times.Never);
         _mockWeeks.Verify(w => w.GetBySeasonIdAsync(6), Times.Never);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
-            1, It.Is<PushNotificationPayload>(p => p.Message.Contains("Jornada 3")), It.IsAny<CancellationToken>()), Times.Never);
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b => b.Content.Message.Contains("Jornada 3")),
+            It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -227,7 +238,8 @@ public class QuinielaReminderApplicationTests
 
         // ASSERT
         Assert.Equal(0, count);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()), Times.Never);
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(It.IsAny<NotificationBroadcast>(), It.IsAny<CancellationToken>()), Times.Never);
+        _mockDispatcher.Verify(d => d.DispatchToUserAsync(It.IsAny<NotificationRequest>(), It.IsAny<CancellationToken>()), Times.Never);
         _mockLogs.Verify(l => l.InsertAsync(It.IsAny<PushNotificationLog>()), Times.Never);
     }
 
@@ -271,8 +283,6 @@ public class QuinielaReminderApplicationTests
 
         _mockLogs.Setup(l => l.HasNotificationBeenSentTodayAsync("INCOMPLETE_PICKS_REMINDER", 100, 1, 202, "2026-09-29", It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
-        _mockWebPush.Setup(w => w.SendNotificationToUserAsync(202, It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(1);
 
         var service = CreateService();
 
@@ -281,15 +291,19 @@ public class QuinielaReminderApplicationTests
 
         // ASSERT: Solo se le debió enviar al miembro con picks incompletos (User 202), NUNCA al 201
         Assert.Equal(1, count);
-        _mockWebPush.Verify(w => w.SendNotificationToUserAsync(
-            202,
-            It.Is<PushNotificationPayload>(p => p.Title.Contains("Completa tu quiniela") && p.Message.Contains("1 pronóstico(s) pendientes")),
+        _mockDispatcher.Verify(d => d.DispatchToUserAsync(
+            It.Is<NotificationRequest>(r =>
+                r.UserId == 202 &&
+                r.QuinielaId == 1 &&
+                r.Content.Category == NotificationCategories.Deadline &&
+                r.Content.GroupKey == "DEADLINE_INCOMPLETE:w100:2026-09-29:q1" &&
+                r.Content.Title.Contains("Completa tu quiniela") &&
+                r.Content.Message.Contains("1 pronóstico(s) pendientes")),
             It.IsAny<CancellationToken>()),
             Times.Once);
 
-        _mockWebPush.Verify(w => w.SendNotificationToUserAsync(
-            201,
-            It.IsAny<PushNotificationPayload>(),
+        _mockDispatcher.Verify(d => d.DispatchToUserAsync(
+            It.Is<NotificationRequest>(r => r.UserId == 201),
             It.IsAny<CancellationToken>()),
             Times.Never);
     }
@@ -324,7 +338,7 @@ public class QuinielaReminderApplicationTests
 
         // ASSERT: 0 notificaciones enviadas
         Assert.Equal(0, count);
-        _mockWebPush.Verify(w => w.SendNotificationToUserAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()), Times.Never);
+        _mockDispatcher.Verify(d => d.DispatchToUserAsync(It.IsAny<NotificationRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -356,8 +370,6 @@ public class QuinielaReminderApplicationTests
 
         _mockLogs.Setup(l => l.HasNotificationBeenSentTodayAsync("MATCHDAY_MORNING_ROUNDUP", 100, 1, null, "2026-10-03", It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
-        _mockWebPush.Setup(w => w.SendNotificationToQuinielaAsync(1, It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(5);
 
         var service = CreateService();
 
@@ -366,9 +378,13 @@ public class QuinielaReminderApplicationTests
 
         // ASSERT: Se envió la cartelera del día
         Assert.True(count > 0);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
-            1,
-            It.Is<PushNotificationPayload>(p => p.Title.Contains("Sábado de fútbol") && p.Message.Contains("AME vs CHI")),
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.QuinielaIds.SequenceEqual(new[] { 1 }) &&
+                b.Content.Category == NotificationCategories.Roundup &&
+                b.Content.GroupKey == "ROUNDUP:2026-10-03" &&
+                b.Content.Title.Contains("Sábado de fútbol") &&
+                b.Content.Message.Contains("AME vs CHI")),
             It.IsAny<CancellationToken>()),
             Times.Once);
 
@@ -436,9 +452,6 @@ public class QuinielaReminderApplicationTests
         _mockLogs.Setup(l => l.HasNotificationBeenSentTodayAsync("LAST_HOUR_PICKS_REMINDER", 100, 1, 100, "2026-09-25", It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
 
-        _mockWebPush.Setup(w => w.SendNotificationToUserAsync(100, It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(1);
-
         var service = CreateService();
 
         // ACT
@@ -447,17 +460,23 @@ public class QuinielaReminderApplicationTests
         // ASSERT
         Assert.True(count > 0);
         // Debe enviar alerta de última hora solo a User 100 (incompleto)
-        // Debe enviar alerta de recordatorio a User 100 (incompleto)
-        _mockWebPush.Verify(w => w.SendNotificationToUserAsync(
-            100,
-            It.Is<PushNotificationPayload>(p => p.Title.Contains("1 hora para el silbatazo") && p.Message.Contains("sin responder")),
+        _mockDispatcher.Verify(d => d.DispatchToUserAsync(
+            It.Is<NotificationRequest>(r =>
+                r.UserId == 100 &&
+                r.QuinielaId == 1 &&
+                r.Content.Category == NotificationCategories.Deadline &&
+                r.Content.GroupKey == "DEADLINE_LASTHOUR:w100:2026-09-25:q1" &&
+                r.Content.Title.Contains("1 hora para el silbatazo") &&
+                r.Content.Message.Contains("sin responder")),
             It.IsAny<CancellationToken>()),
             Times.Once);
 
         // Debe enviar aviso de disfrute a User 101 (completo)
-        _mockWebPush.Verify(w => w.SendNotificationToUserAsync(
-            101,
-            It.Is<PushNotificationPayload>(p => p.Title.Contains("1 hora para el silbatazo") && p.Message.Contains("están listos")),
+        _mockDispatcher.Verify(d => d.DispatchToUserAsync(
+            It.Is<NotificationRequest>(r =>
+                r.UserId == 101 &&
+                r.Content.Title.Contains("1 hora para el silbatazo") &&
+                r.Content.Message.Contains("están listos")),
             It.IsAny<CancellationToken>()),
             Times.Once);
 
@@ -490,8 +509,8 @@ public class QuinielaReminderApplicationTests
         ArrangeFinishedRegularSeasonForLeague(FmfLiguillaFormatCode);
         _mockLogs.Setup(l => l.HasLiguillaAnnouncementBeenSentAsync(1, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
-        _mockWebPush.Setup(w => w.SendNotificationToQuinielaAsync(1, It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(5);
+        _mockDispatcher.Setup(d => d.DispatchBroadcastAsync(It.IsAny<NotificationBroadcast>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DispatchSummary(1, 1, 0, 0, 5));
 
         var service = CreateService();
 
@@ -499,9 +518,8 @@ public class QuinielaReminderApplicationTests
         await service.ProcessDailyRemindersAsync(nowUtc);
 
         // ASSERT
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
-            1,
-            It.Is<PushNotificationPayload>(p => p.Url == "/liguilla"),
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b => b.QuinielaIds.Contains(1) && b.Content.Url == "/liguilla"),
             It.IsAny<CancellationToken>()),
             shouldSend ? Times.Once() : Times.Never());
     }
@@ -531,8 +549,6 @@ public class QuinielaReminderApplicationTests
 
         _mockLogs.Setup(l => l.HasLiguillaAnnouncementBeenSentAsync(1, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
-        _mockWebPush.Setup(w => w.SendNotificationToQuinielaAsync(1, It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(5);
 
         var service = CreateService();
 
@@ -541,9 +557,13 @@ public class QuinielaReminderApplicationTests
 
         // ASSERT
         Assert.True(count > 0);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
-            1,
-            It.Is<PushNotificationPayload>(p => p.Title.Contains("Pick'em") && p.Url == "/liguilla"),
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.QuinielaIds.SequenceEqual(new[] { 1 }) &&
+                b.Content.Category == NotificationCategories.WeekOpen &&
+                b.Content.GroupKey == "WEEK_OPEN:liguilla:q1" &&
+                b.Content.Title.Contains("Pick'em") &&
+                b.Content.Url == "/liguilla"),
             It.IsAny<CancellationToken>()),
             Times.Once);
 
@@ -563,8 +583,6 @@ public class QuinielaReminderApplicationTests
 
         _mockLogs.Setup(l => l.HasLiguillaAnnouncementBeenSentAsync(1, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
-        _mockWebPush.Setup(w => w.SendNotificationToQuinielaAsync(1, It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(4);
 
         var service = CreateService();
 
@@ -572,11 +590,10 @@ public class QuinielaReminderApplicationTests
         await service.ProcessDailyRemindersAsync(mondayUtc);
 
         // ASSERT: el copy de Liga MX no cambia ni un carácter
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
-            1,
-            It.Is<PushNotificationPayload>(p =>
-                p.Title == "🏆 ¡Arrancó la Liguilla! Arma tu Pick'em" &&
-                p.Message == "La fase regular terminó y ya están los equipos que pelean por el título. Ahora te toca a ti: en el Pick'em eliges quién avanza en cada llave hasta coronar al campeón de Quiniela Amigos. ¡Hazlo antes de que ruede el balón y demuestra que lo viste venir! ⚽"),
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.Content.Title == "🏆 ¡Arrancó la Liguilla! Arma tu Pick'em" &&
+                b.Content.Message == "La fase regular terminó y ya están los equipos que pelean por el título. Ahora te toca a ti: en el Pick'em eliges quién avanza en cada llave hasta coronar al campeón de Quiniela Amigos. ¡Hazlo antes de que ruede el balón y demuestra que lo viste venir! ⚽"),
             It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -590,8 +607,6 @@ public class QuinielaReminderApplicationTests
 
         _mockLogs.Setup(l => l.HasLiguillaAnnouncementBeenSentAsync(1, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
-        _mockWebPush.Setup(w => w.SendNotificationToQuinielaAsync(1, It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(4);
 
         var service = CreateService();
 
@@ -600,9 +615,13 @@ public class QuinielaReminderApplicationTests
 
         // ASSERT
         count.Should().Be(1);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
-            1,
-            It.Is<PushNotificationPayload>(p => p.Title.Contains("Playoffs") && p.Url == "/liguilla"),
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.QuinielaIds.SequenceEqual(new[] { 1 }) &&
+                b.Content.Category == NotificationCategories.WeekOpen &&
+                b.Content.GroupKey == "WEEK_OPEN:liguilla:q1" &&
+                b.Content.Title.Contains("Playoffs") &&
+                b.Content.Url == "/liguilla"),
             It.IsAny<CancellationToken>()),
             Times.Once);
         _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log => log.NotificationType == "LIGUILLA_ANNOUNCED")),
@@ -618,8 +637,6 @@ public class QuinielaReminderApplicationTests
 
         _mockLogs.Setup(l => l.HasLiguillaAnnouncementBeenSentAsync(1, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
-        _mockWebPush.Setup(w => w.SendNotificationToQuinielaAsync(1, It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(4);
 
         var service = CreateService();
 
@@ -628,9 +645,13 @@ public class QuinielaReminderApplicationTests
 
         // ASSERT
         count.Should().Be(1);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
-            1,
-            It.Is<PushNotificationPayload>(p => p.Title.Contains("Playoffs") && p.Message.Contains("temporada regular")),
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.QuinielaIds.SequenceEqual(new[] { 1 }) &&
+                b.Content.Category == NotificationCategories.WeekOpen &&
+                b.Content.GroupKey == "WEEK_OPEN:liguilla:q1" &&
+                b.Content.Title.Contains("Playoffs") &&
+                b.Content.Message.Contains("temporada regular")),
             It.IsAny<CancellationToken>()),
             Times.Once);
         _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log => log.NotificationType == "LIGUILLA_ANNOUNCED")),
@@ -646,8 +667,6 @@ public class QuinielaReminderApplicationTests
 
         _mockLogs.Setup(l => l.HasLiguillaAnnouncementBeenSentAsync(1, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
-        _mockWebPush.Setup(w => w.SendNotificationToQuinielaAsync(1, It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(4);
 
         var service = CreateService();
 
@@ -656,9 +675,13 @@ public class QuinielaReminderApplicationTests
 
         // ASSERT
         count.Should().Be(1);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(
-            1,
-            It.Is<PushNotificationPayload>(p => p.Title.Contains("Octavos de Final") && p.Url == "/liguilla"),
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.QuinielaIds.SequenceEqual(new[] { 1 }) &&
+                b.Content.Category == NotificationCategories.WeekOpen &&
+                b.Content.GroupKey == "WEEK_OPEN:liguilla:q1" &&
+                b.Content.Title.Contains("Octavos de Final") &&
+                b.Content.Url == "/liguilla"),
             It.IsAny<CancellationToken>()),
             Times.Once);
         _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log => log.NotificationType == "LIGUILLA_ANNOUNCED")),
@@ -674,8 +697,6 @@ public class QuinielaReminderApplicationTests
 
         _mockLogs.Setup(l => l.HasLiguillaAnnouncementBeenSentAsync(1, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
-        _mockWebPush.Setup(w => w.SendNotificationToQuinielaAsync(1, It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(4);
 
         var service = CreateService();
 
@@ -684,7 +705,7 @@ public class QuinielaReminderApplicationTests
 
         // ASSERT
         count.Should().Be(0);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()), Times.Never);
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(It.IsAny<NotificationBroadcast>(), It.IsAny<CancellationToken>()), Times.Never);
         _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log => log.NotificationType == "LIGUILLA_ANNOUNCED")), Times.Never);
     }
 
@@ -703,7 +724,7 @@ public class QuinielaReminderApplicationTests
 
         // Assert
         count.Should().Be(0);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()), Times.Never);
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(It.IsAny<NotificationBroadcast>(), It.IsAny<CancellationToken>()), Times.Never);
         _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log => log.NotificationType == "LIGUILLA_ANNOUNCED")), Times.Never);
     }
 
@@ -739,7 +760,451 @@ public class QuinielaReminderApplicationTests
 
         // ASSERT
         count.Should().Be(0);
-        _mockWebPush.Verify(w => w.SendNotificationToQuinielaAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()), Times.Never);
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(It.IsAny<NotificationBroadcast>(), It.IsAny<CancellationToken>()), Times.Never);
         _mockLogs.Verify(l => l.InsertAsync(It.IsAny<PushNotificationLog>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ProcessDailyReminders_OnMondayConLigaPandaScore_NoAnunciaLiguillaPeroConservaElAvisoDeJornada()
+    {
+        // ARRANGE: Lunes a las 13:00 CST (19:00 UTC). La liga de LoL no tiene tope fijo de jornadas
+        // regulares: las 29 primeras están SCORED y la 30 está abierta. Con el tope fijo de 17 se
+        // anunciaría "Llegó la Liguilla" por error (SPEC-028).
+        var mondayUtc = new DateTime(2026, 9, 28, 19, 0, 0, DateTimeKind.Utc);
+
+        var quiniela = new Quiniela { Id = 1, LeagueId = 10, Name = "Quiniela LCK", Active = true };
+        var season = new Season { Id = 5, LeagueId = 10, Active = true, Name = "LCK 2026" };
+        var league = new League
+        {
+            Id = 10,
+            Code = "lck",
+            Name = "LCK",
+            Provider = "PANDASCORE",
+            EspnApiPath = string.Empty,
+            WeeksCount = 17
+        };
+
+        var weeks = Enumerable.Range(1, 30).Select(i => new Week
+        {
+            Id = 100 + i,
+            SeasonId = 5,
+            WeekNumber = i,
+            Status = i == 30 ? "PUBLISHED" : "SCORED",
+            Active = true
+        }).ToList();
+
+        _mockQuinielas.Setup(q => q.GetAllAsync()).ReturnsAsync(new List<Quiniela> { quiniela });
+        _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season> { season });
+        _mockLeagues.Setup(l => l.GetAsync(10)).ReturnsAsync(league);
+        _mockWeeks.Setup(w => w.GetBySeasonIdAsync(5)).ReturnsAsync(weeks);
+        _mockMatches.Setup(m => m.GetByWeekIdAsync(130)).ReturnsAsync(new List<DbMatch>());
+
+        _mockLogs.Setup(l => l.HasWeekOpenedBeenSentAsync(130, 1, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        var service = CreateService();
+
+        // ACT
+        var count = await service.ProcessDailyRemindersAsync(mondayUtc);
+
+        // ASSERT: se conserva el aviso normal de jornada (J30), pero nunca el de Liguilla
+        Assert.Equal(1, count);
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.QuinielaIds.SequenceEqual(new[] { 1 }) &&
+                b.Content.Category == NotificationCategories.WeekOpen &&
+                b.Content.GroupKey == "WEEK_OPEN:w130" &&
+                b.Content.Title.Contains("Jornada 30")),
+            It.IsAny<CancellationToken>()),
+            Times.Once);
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b => b.Content.Url == "/liguilla"),
+            It.IsAny<CancellationToken>()),
+            Times.Never);
+        _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log => log.NotificationType == "LIGUILLA_ANNOUNCED")), Times.Never);
+        _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log =>
+            log.NotificationType == "WEEK_OPENED" && log.WeekId == 130)), Times.Once);
+    }
+
+    [Fact]
+    public async Task ProcessDailyReminders_AperturaDeJornada_MensajeDespachadoConTokenQuinielasYLogConNombreReal()
+    {
+        // ARRANGE: Lunes 13:00 CST (SPEC-030): el contenido despachado lleva el token literal
+        // {quinielas} para que el dispatcher consolide los nombres por usuario; el log histórico
+        // de PushNotificationLogs conserva el texto con el nombre real de la quiniela.
+        var mondayUtc = new DateTime(2026, 9, 28, 19, 0, 0, DateTimeKind.Utc);
+
+        var quiniela = new Quiniela { Id = 1, LeagueId = 10, Name = "Quiniela Amigos", Active = true };
+        var season = new Season { Id = 5, LeagueId = 10, Active = true };
+        var week = new Week { Id = 100, SeasonId = 5, WeekNumber = 8, Status = "PUBLISHED", Active = true };
+
+        _mockQuinielas.Setup(q => q.GetAllAsync()).ReturnsAsync(new List<Quiniela> { quiniela });
+        _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season> { season });
+        _mockWeeks.Setup(w => w.GetBySeasonIdAsync(5)).ReturnsAsync(new List<Week> { week });
+        _mockLogs.Setup(l => l.HasWeekOpenedBeenSentAsync(100, 1, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        var service = CreateService();
+
+        // ACT
+        await service.ProcessDailyRemindersAsync(mondayUtc);
+
+        // ASSERT: el contenido despachado usa el token literal {quinielas}, no el nombre de la quiniela.
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.Content.GroupKey == "WEEK_OPEN:w100" &&
+                b.Content.Message.Contains("{quinielas}") &&
+                !b.Content.Message.Contains("Quiniela Amigos")),
+            It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        // ASSERT: el log de idempotencia conserva el nombre real (no el token).
+        _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log =>
+            log.NotificationType == "WEEK_OPENED" &&
+            log.Message.Contains("Quiniela Amigos") &&
+            !log.Message.Contains("{quinielas}"))),
+            Times.Once);
+    }
+
+    // ------------------------------------------------- SPEC-030 (defecto 1): claves por quiniela y consolidación
+
+    [Fact]
+    public async Task ProcessDailyReminders_OnMonday_MismaJornadaEnDosQuinielas_UnSoloBroadcastConAmbas()
+    {
+        // ARRANGE: Lunes 13:00 CST; la Jornada 8 está publicada en dos quinielas de la misma liga.
+        // SPEC-030 (spec 3.5): una apertura = UN broadcast por jornada con todas sus quinielas.
+        var mondayUtc = new DateTime(2026, 9, 28, 19, 0, 0, DateTimeKind.Utc);
+
+        var quinielaA = new Quiniela { Id = 1, LeagueId = 10, Name = "Quiniela Amigos", Active = true };
+        var quinielaB = new Quiniela { Id = 2, LeagueId = 10, Name = "Quiniela Trabajo", Active = true };
+        var season = new Season { Id = 5, LeagueId = 10, Active = true };
+        var week = new Week { Id = 100, SeasonId = 5, WeekNumber = 8, Status = "PUBLISHED", Active = true };
+
+        _mockQuinielas.Setup(q => q.GetAllAsync()).ReturnsAsync(new List<Quiniela> { quinielaA, quinielaB });
+        _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season> { season });
+        _mockWeeks.Setup(w => w.GetBySeasonIdAsync(5)).ReturnsAsync(new List<Week> { week });
+        _mockLogs.Setup(l => l.HasWeekOpenedBeenSentAsync(100, It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        var service = CreateService();
+
+        // ACT
+        var count = await service.ProcessDailyRemindersAsync(mondayUtc);
+
+        // ASSERT: UN broadcast por jornada con las dos quinielas y la GroupKey WEEK_OPEN:w{weekId}
+        // compartida con week_published (no se dobla el aviso de apertura); el log de idempotencia
+        // sigue siendo uno por (jornada, quiniela).
+        Assert.Equal(2, count);
+        _mockDispatcher.Verify(d => d.DispatchBroadcastAsync(
+            It.Is<NotificationBroadcast>(b =>
+                b.QuinielaIds.SequenceEqual(new[] { 1, 2 }) &&
+                b.Content.Category == NotificationCategories.WeekOpen &&
+                b.Content.GroupKey == "WEEK_OPEN:w100"),
+            It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log =>
+            log.NotificationType == "WEEK_OPENED" && log.WeekId == 100 && log.QuinielaId == 1)), Times.Once);
+        _mockLogs.Verify(l => l.InsertAsync(It.Is<PushNotificationLog>(log =>
+            log.NotificationType == "WEEK_OPENED" && log.WeekId == 100 && log.QuinielaId == 2)), Times.Once);
+    }
+
+    /// <summary>
+    /// Dispatcher REAL en modo On sobre el mismo IUnitOfWork del productor, con una bandeja que
+    /// recuerda lo insertado: ExistsGroupAsync refleja las GroupKeys ya despachadas, así la cadena
+    /// productor → dispatcher se prueba sin mockear justo lo que se quiere probar (defecto 1).
+    /// El reloj se fija al instante simulado del ciclo para que la política no dependa de la hora
+    /// real en que corra la prueba.
+    /// </summary>
+    private (NotificationDispatcher Dispatcher,
+        List<(int UserId, PushNotificationPayload Payload)> Sent,
+        List<NotificationInboxItem> Inserted) CreateOnDispatcher(
+        DateTime simulatedNowUtc,
+        params (int UserId, int QuinielaId, string Level)[] levels)
+    {
+        var config = new Mock<IConfiguration>();
+        config.Setup(c => c["Notifications:Policy:Mode"]).Returns("On");
+
+        var preferences = new Mock<INotificationPreferenceRepository>();
+        preferences
+            .Setup(r => r.GetByUserIdsAsync(It.IsAny<IEnumerable<int>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IEnumerable<int> ids, CancellationToken _) => (IReadOnlyList<NotificationPreference>)ids
+                .Select(id => new NotificationPreference { UserId = id, Active = true })
+                .ToList());
+
+        var settings = new Mock<IQuinielaNotificationSettingRepository>();
+        settings
+            .Setup(r => r.GetByUserIdsAsync(It.IsAny<IEnumerable<int>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IEnumerable<int> _, CancellationToken _) => (IReadOnlyList<QuinielaNotificationSetting>)levels
+                .Select(row => new QuinielaNotificationSetting
+                {
+                    UserId = row.UserId,
+                    QuinielaId = row.QuinielaId,
+                    Level = row.Level,
+                    Active = true
+                })
+                .ToList());
+
+        var inserted = new List<NotificationInboxItem>();
+        var inboxKeys = new HashSet<string>();
+        var inbox = new Mock<INotificationInboxRepository>();
+        inbox.Setup(r => r.ExistsGroupAsync(It.IsAny<int>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((int userId, string groupKey, CancellationToken _) => inboxKeys.Contains($"{userId}|{groupKey}"));
+        inbox.Setup(r => r.InsertAsync(It.IsAny<NotificationInboxItem>()))
+            .Callback<NotificationInboxItem>(item =>
+            {
+                inserted.Add(item);
+                inboxKeys.Add($"{item.UserId}|{item.GroupKey}");
+            })
+            .ReturnsAsync(true);
+        inbox.Setup(r => r.CountPushedTodayAsync(It.IsAny<int>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(0);
+        inbox.Setup(r => r.GetLastPushedUtcAsync(It.IsAny<int>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((DateTime?)null);
+
+        var subscriptions = new Mock<IPushSubscriptionRepository>();
+        subscriptions.Setup(r => r.GetActiveSubscriptionsByUserAsync(It.IsAny<int>()))
+            .ReturnsAsync(new List<PushSubscription> { new() { Active = true } });
+
+        _mockUow.Setup(u => u.NotificationPreferences).Returns(preferences.Object);
+        _mockUow.Setup(u => u.QuinielaNotificationSettings).Returns(settings.Object);
+        _mockUow.Setup(u => u.NotificationInbox).Returns(inbox.Object);
+        _mockUow.Setup(u => u.PushSubscriptions).Returns(subscriptions.Object);
+        _mockUow.Setup(u => u.Save(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+
+        var webPush = new Mock<IWebPushNotificationService>();
+        var sent = new List<(int UserId, PushNotificationPayload Payload)>();
+        webPush
+            .Setup(w => w.SendNotificationToUserAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
+            .Callback<int, PushNotificationPayload, CancellationToken>((userId, payload, _) => sent.Add((userId, payload)))
+            .ReturnsAsync(2);
+
+        var dispatcher = new NotificationDispatcher(
+            _mockUow.Object,
+            webPush.Object,
+            config.Object,
+            new Mock<IAppLogger<NotificationDispatcher>>().Object,
+            () => simulatedNowUtc);
+
+        return (dispatcher, sent, inserted);
+    }
+
+    private QuinielaReminderApplication CreateServiceWith(INotificationDispatcher dispatcher) =>
+        new(_mockUow.Object, dispatcher, _mockLogger.Object, new KnockoutStrategyResolver(new IKnockoutFormatStrategy[]
+        {
+            new FmfLiguillaStrategy(), new NhlBestOfSevenStrategy(), new NflReseededStrategy(), new UefaTwoLegStrategy()
+        }));
+
+    [Fact]
+    public async Task ProcessDailyReminders_UsuarioEnDosQuinielas_RecibeAvisoDePicksIncompletosPorCadaQuiniela()
+    {
+        // ARRANGE: Martes 11:30 CST; el usuario 202 está en dos quinielas de la misma liga con la
+        // misma jornada publicada y sin picks en ninguna. Con la clave antigua (sin quiniela) la
+        // primera quiniela consumía la GroupKey y la segunda perdía su aviso crítico.
+        var tuesdayUtc = new DateTime(2026, 9, 29, 17, 30, 0, DateTimeKind.Utc);
+
+        var quinielaA = new Quiniela { Id = 1, LeagueId = 10, Name = "Quiniela Amigos", Active = true };
+        var quinielaB = new Quiniela { Id = 2, LeagueId = 10, Name = "Quiniela Trabajo", Active = true };
+        var season = new Season { Id = 5, LeagueId = 10, Active = true };
+        var week = new Week
+        {
+            Id = 100,
+            SeasonId = 5,
+            WeekNumber = 8,
+            Status = "PUBLISHED",
+            FirstGameUtc = tuesdayUtc.AddDays(3),
+            Active = true
+        };
+        var match = new DbMatch { Id = 10, WeekId = 100, DateUtc = tuesdayUtc.AddDays(3) };
+        var memberA = new QuinielaMember { Id = 102, UserId = 202, QuinielaId = 1, Active = true };
+        var memberB = new QuinielaMember { Id = 103, UserId = 202, QuinielaId = 2, Active = true };
+
+        _mockQuinielas.Setup(q => q.GetAllAsync()).ReturnsAsync(new List<Quiniela> { quinielaA, quinielaB });
+        _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season> { season });
+        _mockWeeks.Setup(w => w.GetBySeasonIdAsync(5)).ReturnsAsync(new List<Week> { week });
+        _mockMatches.Setup(m => m.GetByWeekIdAsync(100)).ReturnsAsync(new List<DbMatch> { match });
+        _mockMembers.Setup(m => m.GetMembersAsync(1)).ReturnsAsync(new List<QuinielaMember> { memberA });
+        _mockMembers.Setup(m => m.GetMembersAsync(2)).ReturnsAsync(new List<QuinielaMember> { memberB });
+        _mockPicks.Setup(p => p.GetAllPicksForWeekAsync(1, 100)).ReturnsAsync(new List<Pick>());
+        _mockPicks.Setup(p => p.GetAllPicksForWeekAsync(2, 100)).ReturnsAsync(new List<Pick>());
+
+        var (dispatcher, sent, inserted) = CreateOnDispatcher(tuesdayUtc);
+        var service = CreateServiceWith(dispatcher);
+
+        // ACT
+        await service.ProcessDailyRemindersAsync(tuesdayUtc);
+
+        // ASSERT: un aviso por quiniela con clave por quiniela; ninguno consume al otro.
+        sent.Where(s => s.UserId == 202).Should().HaveCount(2);
+        inserted.Should().Contain(i =>
+            i.UserId == 202 &&
+            i.GroupKey == "DEADLINE_INCOMPLETE:w100:2026-09-29:q1" &&
+            i.PushState == NotificationPushStates.Sent);
+        inserted.Should().Contain(i =>
+            i.UserId == 202 &&
+            i.GroupKey == "DEADLINE_INCOMPLETE:w100:2026-09-29:q2" &&
+            i.PushState == NotificationPushStates.Sent);
+    }
+
+    [Fact]
+    public async Task ProcessDailyReminders_QuinielaSilenciada_NoConsumeElAvisoCriticoDeLaOtraQuiniela()
+    {
+        // ARRANGE: igual que el caso anterior, pero la quiniela 1 (que se procesa primero) está en
+        // MUTED para el usuario y la 2 en ALL: el INBOX_ONLY de la silenciada no puede reclamar la
+        // clave y dejar sin aviso crítico a la otra.
+        var tuesdayUtc = new DateTime(2026, 9, 29, 17, 30, 0, DateTimeKind.Utc);
+
+        var quinielaA = new Quiniela { Id = 1, LeagueId = 10, Name = "Quiniela Amigos", Active = true };
+        var quinielaB = new Quiniela { Id = 2, LeagueId = 10, Name = "Quiniela Trabajo", Active = true };
+        var season = new Season { Id = 5, LeagueId = 10, Active = true };
+        var week = new Week
+        {
+            Id = 100,
+            SeasonId = 5,
+            WeekNumber = 8,
+            Status = "PUBLISHED",
+            FirstGameUtc = tuesdayUtc.AddDays(3),
+            Active = true
+        };
+        var match = new DbMatch { Id = 10, WeekId = 100, DateUtc = tuesdayUtc.AddDays(3) };
+        var memberA = new QuinielaMember { Id = 102, UserId = 202, QuinielaId = 1, Active = true };
+        var memberB = new QuinielaMember { Id = 103, UserId = 202, QuinielaId = 2, Active = true };
+
+        _mockQuinielas.Setup(q => q.GetAllAsync()).ReturnsAsync(new List<Quiniela> { quinielaA, quinielaB });
+        _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season> { season });
+        _mockWeeks.Setup(w => w.GetBySeasonIdAsync(5)).ReturnsAsync(new List<Week> { week });
+        _mockMatches.Setup(m => m.GetByWeekIdAsync(100)).ReturnsAsync(new List<DbMatch> { match });
+        _mockMembers.Setup(m => m.GetMembersAsync(1)).ReturnsAsync(new List<QuinielaMember> { memberA });
+        _mockMembers.Setup(m => m.GetMembersAsync(2)).ReturnsAsync(new List<QuinielaMember> { memberB });
+        _mockPicks.Setup(p => p.GetAllPicksForWeekAsync(1, 100)).ReturnsAsync(new List<Pick>());
+        _mockPicks.Setup(p => p.GetAllPicksForWeekAsync(2, 100)).ReturnsAsync(new List<Pick>());
+
+        var (dispatcher, sent, inserted) = CreateOnDispatcher(tuesdayUtc, (202, 1, QuinielaNotificationLevels.Muted));
+        var service = CreateServiceWith(dispatcher);
+
+        // ACT
+        await service.ProcessDailyRemindersAsync(tuesdayUtc);
+
+        // ASSERT: solo la quiniela ALL empuja; la MUTED queda en bandeja con su razón y sin
+        // bloquear el aviso de la otra.
+        sent.Where(s => s.UserId == 202).Should().ContainSingle();
+        sent.Should().OnlyContain(s => s.Payload.Tag == "DEADLINE_INCOMPLETE:w100:2026-09-29:q2");
+        inserted.Should().Contain(i =>
+            i.UserId == 202 &&
+            i.GroupKey == "DEADLINE_INCOMPLETE:w100:2026-09-29:q1" &&
+            i.PushState == NotificationPushStates.InboxOnly &&
+            i.DecisionReason == NotificationDecisionReasons.QuinielaMuted);
+        inserted.Should().Contain(i =>
+            i.UserId == 202 &&
+            i.GroupKey == "DEADLINE_INCOMPLETE:w100:2026-09-29:q2" &&
+            i.PushState == NotificationPushStates.Sent);
+    }
+
+    [Fact]
+    public async Task ProcessDailyReminders_UsuarioEnDosQuinielas_RecibeUltimaHoraPorCadaQuiniela()
+    {
+        // ARRANGE: Viernes 18:00 hora de México (00:00 UTC del sábado); el primer partido arranca a
+        // las 19:00 (01:00 UTC): dentro de la ventana de última hora para ambas quinielas.
+        var fridayUtc = new DateTime(2026, 9, 26, 0, 0, 0, DateTimeKind.Utc);
+        var kickoffUtc = new DateTime(2026, 9, 26, 1, 0, 0, DateTimeKind.Utc);
+
+        var quinielaA = new Quiniela { Id = 1, LeagueId = 10, Name = "Quiniela Amigos", Active = true };
+        var quinielaB = new Quiniela { Id = 2, LeagueId = 10, Name = "Quiniela Trabajo", Active = true };
+        var season = new Season { Id = 5, LeagueId = 10, Active = true };
+        var week = new Week
+        {
+            Id = 100,
+            SeasonId = 5,
+            WeekNumber = 10,
+            Status = "PUBLISHED",
+            FirstGameUtc = kickoffUtc,
+            Active = true
+        };
+        var match = new DbMatch
+        {
+            Id = 50,
+            WeekId = 100,
+            DateUtc = kickoffUtc,
+            HomeTeam = new Team { Name = "Puebla", Abbreviation = "PUE" },
+            AwayTeam = new Team { Name = "Monterrey", Abbreviation = "MTY" }
+        };
+        var memberA = new QuinielaMember { Id = 102, UserId = 202, QuinielaId = 1, Active = true };
+        var memberB = new QuinielaMember { Id = 103, UserId = 202, QuinielaId = 2, Active = true };
+
+        _mockQuinielas.Setup(q => q.GetAllAsync()).ReturnsAsync(new List<Quiniela> { quinielaA, quinielaB });
+        _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season> { season });
+        _mockWeeks.Setup(w => w.GetBySeasonIdAsync(5)).ReturnsAsync(new List<Week> { week });
+        _mockMatches.Setup(m => m.GetByWeekIdAsync(100)).ReturnsAsync(new List<DbMatch> { match });
+        _mockMembers.Setup(m => m.GetMembersAsync(1)).ReturnsAsync(new List<QuinielaMember> { memberA });
+        _mockMembers.Setup(m => m.GetMembersAsync(2)).ReturnsAsync(new List<QuinielaMember> { memberB });
+        _mockPicks.Setup(p => p.GetAllPicksForWeekAsync(1, 100)).ReturnsAsync(new List<Pick>());
+        _mockPicks.Setup(p => p.GetAllPicksForWeekAsync(2, 100)).ReturnsAsync(new List<Pick>());
+
+        var (dispatcher, sent, inserted) = CreateOnDispatcher(fridayUtc);
+        var service = CreateServiceWith(dispatcher);
+
+        // ACT
+        await service.ProcessDailyRemindersAsync(fridayUtc);
+
+        // ASSERT: la alerta de última hora (crítica) llega por cada quiniela con su propia clave.
+        var lastHour = sent.Where(s => s.UserId == 202 && s.Payload.Tag != null && s.Payload.Tag.StartsWith("DEADLINE_LASTHOUR:"));
+        lastHour.Should().HaveCount(2);
+        inserted.Should().Contain(i =>
+            i.GroupKey == "DEADLINE_LASTHOUR:w100:2026-09-25:q1" &&
+            i.PushState == NotificationPushStates.Sent);
+        inserted.Should().Contain(i =>
+            i.GroupKey == "DEADLINE_LASTHOUR:w100:2026-09-25:q2" &&
+            i.PushState == NotificationPushStates.Sent);
+    }
+
+    [Fact]
+    public async Task ProcessDailyReminders_CarteleraConDosQuinielasDelUsuario_UnSoloDespachoQueNombraAmbas()
+    {
+        // ARRANGE: Sábado 10:45 hora de México; el usuario 202 pertenece a dos quinielas de la
+        // misma liga y la misma jornada juega hoy. SPEC-030 (spec 3.1): UNA cartelera por usuario
+        // y día que une todas sus quinielas.
+        var saturdayUtc = new DateTime(2026, 10, 3, 16, 45, 0, DateTimeKind.Utc);
+
+        var quinielaA = new Quiniela { Id = 1, LeagueId = 10, Name = "Quiniela Amigos", Active = true };
+        var quinielaB = new Quiniela { Id = 2, LeagueId = 10, Name = "Quiniela Trabajo", Active = true };
+        var season = new Season { Id = 5, LeagueId = 10, Active = true };
+        var week = new Week { Id = 100, SeasonId = 5, WeekNumber = 8, Status = "LOCKED", Active = true };
+        var match = new DbMatch
+        {
+            Id = 50,
+            WeekId = 100,
+            DateUtc = new DateTime(2026, 10, 4, 1, 0, 0, DateTimeKind.Utc), // 19:00 hora de México de hoy
+            HomeTeam = new Team { Abbreviation = "AME" },
+            AwayTeam = new Team { Abbreviation = "CHI" }
+        };
+        var memberA = new QuinielaMember { Id = 102, UserId = 202, QuinielaId = 1, Active = true };
+        var memberB = new QuinielaMember { Id = 103, UserId = 202, QuinielaId = 2, Active = true };
+
+        _mockQuinielas.Setup(q => q.GetAllAsync()).ReturnsAsync(new List<Quiniela> { quinielaA, quinielaB });
+        _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season> { season });
+        _mockWeeks.Setup(w => w.GetBySeasonIdAsync(5)).ReturnsAsync(new List<Week> { week });
+        _mockMatches.Setup(m => m.GetByWeekIdAsync(100)).ReturnsAsync(new List<DbMatch> { match });
+        _mockMembers.Setup(m => m.GetMembersAsync(1)).ReturnsAsync(new List<QuinielaMember> { memberA });
+        _mockMembers.Setup(m => m.GetMembersAsync(2)).ReturnsAsync(new List<QuinielaMember> { memberB });
+        _mockQuinielas.Setup(q => q.GetAsync(1)).ReturnsAsync(quinielaA);
+        _mockQuinielas.Setup(q => q.GetAsync(2)).ReturnsAsync(quinielaB);
+
+        var (dispatcher, sent, inserted) = CreateOnDispatcher(saturdayUtc);
+        var service = CreateServiceWith(dispatcher);
+
+        // ACT
+        await service.ProcessDailyRemindersAsync(saturdayUtc);
+
+        // ASSERT: un solo push de cartelera que nombra ambas quinielas y una sola fila de bandeja
+        // con la GroupKey del día agrupando las dos.
+        var roundup = sent.Where(s => s.UserId == 202 && s.Payload.Tag == "ROUNDUP:2026-10-03");
+        roundup.Should().ContainSingle();
+        roundup.Should().OnlyContain(s => s.Payload.Message.Contains("Quiniela Amigos y Quiniela Trabajo"));
+
+        var inboxRoundup = inserted.Where(i => i.GroupKey == "ROUNDUP:2026-10-03");
+        inboxRoundup.Should().ContainSingle();
+        inboxRoundup.Should().OnlyContain(i =>
+            i.PushState == NotificationPushStates.Sent &&
+            i.QuinielaIdsCsv == "1,2");
     }
 }

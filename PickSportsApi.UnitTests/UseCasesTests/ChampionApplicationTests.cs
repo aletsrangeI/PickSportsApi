@@ -1,7 +1,7 @@
 using Common;
 using Domain.Entities;
+using Domain.Common;
 using DTO.Champions;
-using DTO.Notifications;
 using FluentAssertions;
 using Interface.Persistence;
 using Interface.UseCases;
@@ -38,7 +38,7 @@ public class ChampionApplicationTests
         public readonly Mock<IDuelRepository> Duels = new();
         public readonly Mock<IChampionAnnouncementRepository> Announcements = new();
         public readonly Mock<IQuinielaChampionCupRepository> Cups = new();
-        public readonly Mock<IWebPushNotificationService> Push = new();
+        public readonly Mock<INotificationDispatcher> Push = new();
         public readonly Mock<IAppLogger<ChampionApplication>> Logger = new();
 
         public readonly Quiniela Quiniela = new()
@@ -101,10 +101,9 @@ public class ChampionApplicationTests
             Cups.Setup(r => r.InsertAsync(It.IsAny<QuinielaChampionCup>())).ReturnsAsync(true);
             Cups.Setup(r => r.UpdateAsync(It.IsAny<QuinielaChampionCup>())).ReturnsAsync(true);
 
-            Push.Setup(p => p.SendNotificationToUserAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync(1);
-            Push.Setup(p => p.SendNotificationToUsersAsync(It.IsAny<IEnumerable<int>>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
-                .Returns((IEnumerable<int> ids, PushNotificationPayload _, CancellationToken _) => Task.FromResult(ids.Count()));
+            // Cada despacho personal entrega a un dispositivo: el anuncio suma 1 por usuario.
+            Push.Setup(p => p.DispatchToUserAsync(It.IsAny<NotificationRequest>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new DispatchSummary(1, 1, 0, 0, 1));
         }
 
         public ChampionApplication Sut => new(Uow.Object, new ScoringEngine(), Push.Object, Logger.Object);
@@ -217,9 +216,9 @@ public class ChampionApplicationTests
         ctx.Announcements.Setup(r => r.InsertAsync(It.IsAny<ChampionAnnouncement>()))
             .Callback<ChampionAnnouncement>(a => inserted = a)
             .ReturnsAsync(true);
-        ctx.Push.Setup(p => p.SendNotificationToUserAsync(ChampionUserId, It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
+        ctx.Push.Setup(p => p.DispatchToUserAsync(It.Is<NotificationRequest>(r => r.UserId == ChampionUserId), It.IsAny<CancellationToken>()))
             .Callback(() => savesAtPush = saves)
-            .ReturnsAsync(1);
+            .ReturnsAsync(new DispatchSummary(1, 1, 0, 0, 1));
 
         // Act: primera calificacion y recalificacion de la misma jornada
         await ctx.Sut.AnnounceDuelChampionAsync(QuinielaId, SeasonId);
@@ -236,18 +235,19 @@ public class ChampionApplicationTests
         inserted.Recipients.Should().Be(3);
         savesAtPush.Should().BeGreaterThan(0, "el anuncio debe guardarse antes de enviar el push");
 
-        ctx.Push.Verify(p => p.SendNotificationToUserAsync(
-            ChampionUserId,
-            It.Is<PushNotificationPayload>(x =>
-                x.Message == "¡Ganaste los duelos de Amigos! Define tu copa y el castigo." &&
-                x.Url == "/standings?tab=champions"),
+        ctx.Push.Verify(p => p.DispatchToUserAsync(
+            It.Is<NotificationRequest>(r =>
+                r.UserId == ChampionUserId &&
+                r.Content.Message == "¡Ganaste los duelos de Amigos! Define tu copa y el castigo." &&
+                r.Content.Url == "/standings?tab=champions" &&
+                r.Content.Category == NotificationCategories.Standings),
             It.IsAny<CancellationToken>()), Times.Once);
-        ctx.Push.Verify(p => p.SendNotificationToUsersAsync(
-            It.Is<IEnumerable<int>>(ids => ids.OrderBy(i => i).SequenceEqual(new[] { RivalUserId, ThirdUserId })),
-            It.Is<PushNotificationPayload>(x =>
-                x.Message == "¡Ya hay campeón de los duelos! Alex se lleva Copa de Oro en Amigos." &&
-                x.Url == "/standings?tab=champions"),
-            It.IsAny<CancellationToken>()), Times.Once);
+        ctx.Push.Verify(p => p.DispatchToUserAsync(
+            It.Is<NotificationRequest>(r =>
+                (r.UserId == RivalUserId || r.UserId == ThirdUserId) &&
+                r.Content.Message == "¡Ya hay campeón de los duelos! Alex se lleva Copa de Oro en Amigos." &&
+                r.Content.Url == "/standings?tab=champions"),
+            It.IsAny<CancellationToken>()), Times.Exactly(2));
         ctx.Announcements.Verify(r => r.InsertAsync(It.IsAny<ChampionAnnouncement>()), Times.Once);
         ctx.Announcements.Verify(r => r.UpdateAsync(It.IsAny<ChampionAnnouncement>()), Times.Never);
     }
@@ -263,10 +263,9 @@ public class ChampionApplicationTests
         await ctx.Sut.AnnounceDuelChampionAsync(QuinielaId, SeasonId);
 
         // Assert
-        ctx.Push.Verify(p => p.SendNotificationToUsersAsync(
-            It.IsAny<IEnumerable<int>>(),
-            It.Is<PushNotificationPayload>(x => x.Message == "¡Ya hay campeón de los duelos! Alex se lleva la corona en Amigos."),
-            It.IsAny<CancellationToken>()), Times.Once);
+        ctx.Push.Verify(p => p.DispatchToUserAsync(
+            It.Is<NotificationRequest>(r => r.Content.Message == "¡Ya hay campeón de los duelos! Alex se lleva la corona en Amigos."),
+            It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
     [Fact]
@@ -282,7 +281,7 @@ public class ChampionApplicationTests
 
         // Assert
         ctx.Announcements.Verify(r => r.InsertAsync(It.IsAny<ChampionAnnouncement>()), Times.Never);
-        ctx.Push.Verify(p => p.SendNotificationToUserAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()), Times.Never);
+        ctx.Push.Verify(p => p.DispatchToUserAsync(It.IsAny<NotificationRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     // ---------------------------------------------------------------- Escenario: campeon de quiniela al cerrar
@@ -308,14 +307,14 @@ public class ChampionApplicationTests
         inserted.ChampionMemberId.Should().Be(ChampionMemberId);
         inserted.Active.Should().BeTrue();
         inserted.Recipients.Should().Be(3);
-        ctx.Push.Verify(p => p.SendNotificationToUserAsync(
-            ChampionUserId,
-            It.Is<PushNotificationPayload>(x => x.Message == "¡Campeón de Amigos! Tu carta ya está en el Salón de Campeones."),
+        ctx.Push.Verify(p => p.DispatchToUserAsync(
+            It.Is<NotificationRequest>(r => r.UserId == ChampionUserId && r.Content.Message == "¡Campeón de Amigos! Tu carta ya está en el Salón de Campeones."),
             It.IsAny<CancellationToken>()), Times.Once);
-        ctx.Push.Verify(p => p.SendNotificationToUsersAsync(
-            It.Is<IEnumerable<int>>(ids => ids.OrderBy(i => i).SequenceEqual(new[] { RivalUserId, ThirdUserId })),
-            It.Is<PushNotificationPayload>(x => x.Message == "¡Tenemos campeón de Amigos! Alex gana la temporada con 3 aciertos."),
-            It.IsAny<CancellationToken>()), Times.Once);
+        ctx.Push.Verify(p => p.DispatchToUserAsync(
+            It.Is<NotificationRequest>(r =>
+                (r.UserId == RivalUserId || r.UserId == ThirdUserId) &&
+                r.Content.Message == "¡Tenemos campeón de Amigos! Alex gana la temporada con 3 aciertos."),
+            It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
     [Fact]
@@ -331,7 +330,7 @@ public class ChampionApplicationTests
 
         // Assert
         ctx.Announcements.Verify(r => r.InsertAsync(It.IsAny<ChampionAnnouncement>()), Times.Never);
-        ctx.Push.Verify(p => p.SendNotificationToUserAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()), Times.Never);
+        ctx.Push.Verify(p => p.DispatchToUserAsync(It.IsAny<NotificationRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -346,8 +345,7 @@ public class ChampionApplicationTests
         // Assert
         ctx.Announcements.Verify(r => r.InsertAsync(It.IsAny<ChampionAnnouncement>()), Times.Never);
         ctx.Announcements.Verify(r => r.UpdateAsync(It.IsAny<ChampionAnnouncement>()), Times.Never);
-        ctx.Push.Verify(p => p.SendNotificationToUserAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()), Times.Never);
-        ctx.Push.Verify(p => p.SendNotificationToUsersAsync(It.IsAny<IEnumerable<int>>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()), Times.Never);
+        ctx.Push.Verify(p => p.DispatchToUserAsync(It.IsAny<NotificationRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -489,7 +487,7 @@ public class ChampionApplicationTests
         // Arrange
         var ctx = new Ctx();
         ctx.SetupStandardQuinielaRace();
-        ctx.Push.Setup(p => p.SendNotificationToUserAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()))
+        ctx.Push.Setup(p => p.DispatchToUserAsync(It.IsAny<NotificationRequest>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("push caido"));
 
         // Act
@@ -521,8 +519,7 @@ public class ChampionApplicationTests
         await ctx.Sut.AnnounceQuinielaChampionAsync(QuinielaId, SeasonId);
 
         // Assert
-        ctx.Push.Verify(p => p.SendNotificationToUserAsync(It.IsAny<int>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()), Times.Never);
-        ctx.Push.Verify(p => p.SendNotificationToUsersAsync(It.IsAny<IEnumerable<int>>(), It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()), Times.Never);
+        ctx.Push.Verify(p => p.DispatchToUserAsync(It.IsAny<NotificationRequest>(), It.IsAny<CancellationToken>()), Times.Never);
         ctx.Announcements.Verify(r => r.InsertAsync(It.IsAny<ChampionAnnouncement>()), Times.Never);
         ctx.Announcements.Verify(r => r.UpdateAsync(It.IsAny<ChampionAnnouncement>()), Times.Never);
         ctx.Uow.Verify(u => u.Save(It.IsAny<CancellationToken>()), Times.Never);
@@ -549,7 +546,7 @@ public class ChampionApplicationTests
         existing.Recipients.Should().Be(3);
         ctx.Announcements.Verify(r => r.UpdateAsync(existing), Times.Once);
         ctx.Announcements.Verify(r => r.InsertAsync(It.IsAny<ChampionAnnouncement>()), Times.Never);
-        ctx.Push.Verify(p => p.SendNotificationToUserAsync(ChampionUserId, It.IsAny<PushNotificationPayload>(), It.IsAny<CancellationToken>()), Times.Once);
+        ctx.Push.Verify(p => p.DispatchToUserAsync(It.Is<NotificationRequest>(r => r.UserId == ChampionUserId), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

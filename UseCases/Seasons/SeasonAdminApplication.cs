@@ -82,7 +82,7 @@ public class SeasonAdminApplication : ISeasonAdminApplication
             }
 
             var isFinished = s.IsFinished || computedFinished;
-            var weeksCount = await CountWeeksAsync(s.Id, league?.WeeksCount ?? DefaultWeeksCount);
+            var weeksCount = await CountWeeksAsync(s.Id, league?.WeeksCount ?? DefaultWeeksCount, league == null || league.UsesEspn);
             dtos.Add(ToSummary(s, isCurrent, isFinished, weeksCount));
         }
 
@@ -209,7 +209,7 @@ public class SeasonAdminApplication : ISeasonAdminApplication
             warning = EspnFailedWarning;
         }
 
-        var weeksCount = await CountWeeksAsync(season.Id, league.WeeksCount);
+        var weeksCount = await CountWeeksAsync(season.Id, league.WeeksCount, league.UsesEspn);
         var matchesCount = (await _unitOfWork.Matches.GetBySeasonIdAsync(season.Id)).Count();
 
         return new Response<SeasonAdminResultDto>
@@ -305,7 +305,7 @@ public class SeasonAdminApplication : ISeasonAdminApplication
             return Fail<SeasonSummaryDto>(SetCurrentFailedMessage);
         }
 
-        var weeksCount = await CountWeeksAsync(seasonId, league?.WeeksCount ?? DefaultWeeksCount);
+        var weeksCount = await CountWeeksAsync(seasonId, league?.WeeksCount ?? DefaultWeeksCount, league == null || league.UsesEspn);
 
         return new Response<SeasonSummaryDto>
         {
@@ -337,9 +337,13 @@ public class SeasonAdminApplication : ISeasonAdminApplication
             .Any(q => managedQuinielaIds.Contains(q.Id));
     }
 
-    private async Task<int> CountWeeksAsync(int seasonId, int weeksLimit)
+    /// <summary>
+    /// Cuenta las jornadas activas. Las ligas de proveedor sin jornadas fijas (SPEC-028, p. ej. PandaScore)
+    /// no recortan por WeeksCount: su calendario no tiene tope regular numerado por ESPN.
+    /// </summary>
+    private async Task<int> CountWeeksAsync(int seasonId, int weeksLimit, bool usesEspn = true)
         => (await _unitOfWork.Weeks.GetBySeasonIdAsync(seasonId))
-            .Count(w => w.Active && w.WeekNumber <= weeksLimit);
+            .Count(w => w.Active && (!usesEspn || w.WeekNumber <= weeksLimit));
 
     private static SeasonSummaryDto ToSummary(Domain.Entities.Season season, bool isCurrent, bool isFinished, int weeksCount) => new()
     {

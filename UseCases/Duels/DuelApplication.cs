@@ -64,7 +64,8 @@ public class DuelApplication : IDuelApplication
         if (quiniela.SeasonId == null) return Fail("La quiniela no tiene temporada asignada.");
 
         var league = quiniela.LeagueId.HasValue ? await _unitOfWork.Leagues.GetAsync(quiniela.LeagueId.Value) : null;
-        if (league == null || league.WeeksCount <= 0) return Fail("La liga no tiene jornadas regulares definidas.");
+        // Las ligas de proveedor sin jornadas fijas (SPEC-028) no tienen WeeksCount confiable: no se programan duelos.
+        if (league == null || !league.UsesEspn || league.WeeksCount <= 0) return Fail("La liga no tiene jornadas regulares definidas.");
 
         var members = (await _unitOfWork.QuinielaMembers.GetMembersAsync(quinielaId))
             .OrderBy(m => m.Id)
@@ -129,7 +130,8 @@ public class DuelApplication : IDuelApplication
         var fixtures = (await _unitOfWork.Duels.GetFixturesAsync(quinielaId)).ToList();
         var info = await _unitOfWork.Duels.GetSeasonInfoAsync(quinielaId);
         var league = quiniela.LeagueId.HasValue ? await _unitOfWork.Leagues.GetAsync(quiniela.LeagueId.Value) : null;
-        var totalWeeks = league?.WeeksCount ?? 0;
+        // Ligas de proveedor sin jornadas fijas: no hay total de jornadas regulares que mostrar.
+        var totalWeeks = league is { UsesEspn: true } ? league.WeeksCount : 0;
 
         var duelWeeks = fixtures.Select(f => f.WeekNumber).Distinct().OrderBy(w => w).ToList();
         var restWeeks = fixtures.Count == 0

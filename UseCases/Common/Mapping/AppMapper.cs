@@ -153,7 +153,8 @@ public partial class AppMapper : IAppMapper
             Name = entity.Name,
             Country = entity.Country,
             LogoUrl = entity.LogoUrl,
-            Active = entity.Active
+            Active = entity.Active,
+            Provider = entity.Provider
         };
     }
 
