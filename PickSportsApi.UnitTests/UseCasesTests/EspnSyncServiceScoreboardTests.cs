@@ -427,6 +427,70 @@ public class EspnSyncServiceScoreboardTests
         _uow.Verify(u => u.Matches.UpdateAsync(existing), Times.Once);
     }
 
+    [Fact]
+    public async Task SyncFullSeasonAsync_SecondSyncWithPostponedJornada_KeepsEveryGameInItsSavedJornada()
+    {
+        // Arrange: primera carga del calendario real; se guardan jornadas y partidos.
+        Arrange(LigaMx(), ClausuraSeason());
+        var fixture = ClausuraFixture();
+        var weeks = new List<Week>();
+        var matches = new List<Match>();
+        _uow.Setup(u => u.Weeks.InsertAsync(It.IsAny<Week>()))
+            .Callback<Week>(w => { w.Id = 100 + w.WeekNumber; w.Active = true; weeks.Add(w); });
+        _uow.Setup(u => u.Matches.InsertAsync(It.IsAny<Match>()))
+            .Callback<Match>(m => matches.Add(m))
+            .ReturnsAsync(true);
+        await ClausuraService(fixture.Select(FixtureEvent)).SyncFullSeasonAsync(SeasonId);
+        var before = matches.ToDictionary(m => m.EspnGameId, m => m.WeekId);
+
+        // La jornada 5 completa se pospone a las fechas de la jornada 9: sin las jornadas guardadas,
+        // los partidos de la 6 ocuparían la 5.
+        var moved = matches.Where(m => m.WeekId == 105).ToList();
+        var movedIds = moved.Select(m => m.EspnGameId).ToHashSet();
+        var newDate = matches.Where(m => m.WeekId == 109).Max(m => m.DateUtc);
+        var rescheduled = fixture
+            .Select(g => movedIds.Contains(g.Id) ? g with { Date = newDate.ToString("yyyy-MM-ddTHH:mm") + "Z" } : g);
+        _uow.Setup(u => u.Weeks.GetBySeasonIdAsync(SeasonId)).ReturnsAsync(weeks);
+        _uow.Setup(u => u.Weeks.GetAsync(It.IsAny<int>())).ReturnsAsync((int id) => weeks.First(w => w.Id == id));
+        _uow.Setup(u => u.Matches.GetBySeasonIdAsync(SeasonId)).ReturnsAsync(matches.ToList());
+        _uow.Setup(u => u.Matches.GetByEspnGameIdAsync(It.IsAny<string>()))
+            .ReturnsAsync((string id) => matches.FirstOrDefault(m => m.EspnGameId == id));
+
+        // Act
+        var result = await ClausuraService(rescheduled.Select(FixtureEvent)).SyncFullSeasonAsync(SeasonId);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        result.IrregularCalendar.Should().BeFalse();
+        matches.Should().HaveCount(153);
+        matches.ToDictionary(m => m.EspnGameId, m => m.WeekId).Should().BeEquivalentTo(before);
+        moved.Should().HaveCount(9).And.OnlyContain(m => m.DateUtc == newDate);
+    }
+
+    [Fact]
+    public async Task SyncWeekAsync_LigaMxOnlyKnockoutGamesInWindow_DoesNotAddThemToTheJornada()
+    {
+        // Arrange: en la ventana de la jornada 17 ESPN solo trae un cuarto de final (R-7).
+        Arrange(LigaMx(), ClausuraSeason());
+        _uow.Setup(u => u.Weeks.GetAsync(117)).ReturnsAsync(new Week
+        {
+            Id = 117, SeasonId = SeasonId, WeekNumber = 17,
+            StartDate = new DateTime(2027, 5, 10, 0, 0, 0, DateTimeKind.Utc),
+            EndDate   = new DateTime(2027, 5, 14, 0, 0, 0, DateTimeKind.Utc)
+        });
+        var scoreboard = Scoreboard(FixtureEvent(("401999999", "2027-05-12T01:00Z", "clausura---quarterfinals", "ATL", "QRO")));
+        var service = CreateService(request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/scoreboard") ? scoreboard : NotScoreboard(request));
+
+        // Act
+        var result = await service.SyncWeekAsync(117);
+
+        // Assert
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Be("No se encontraron partidos para esta jornada en ESPN.");
+        _uow.Verify(u => u.Matches.InsertAsync(It.IsAny<Match>()), Times.Never);
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
