@@ -1,4 +1,5 @@
-﻿using DTO.Wrapped;
+﻿using Domain.Entities;
+using DTO.Wrapped;
 
 namespace UseCases.Wrapped;
 
@@ -35,19 +36,29 @@ internal static class WrappedStoryFactory
             $"El Wrapped de {member.DisplayName}"
         });
 
-        var body = WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
-        {
-            $"Cerraste en el puesto #{data.FinalPosition} de {data.TotalMembers} con {points} puntos. Acertaste {hits} de {played} pronósticos: {percent} de efectividad.",
-            $"Fueron {data.TotalMembers} participantes y {data.Weeks.Count} jornadas. Tu lugar: #{data.FinalPosition}. Tu cosecha: {points} puntos y {hits} aciertos.",
-            $"#{data.FinalPosition} de {data.TotalMembers}. {points} puntos, {hits} aciertos y una efectividad del {percent}. Esta es tu temporada."
-        });
+        // Sin puntos (quinielas normales): la posición se decidió por aciertos; se habla de aciertos.
+        var body = UsesPoints(data)
+            ? WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
+            {
+                $"Cerraste en el puesto #{data.FinalPosition} de {data.TotalMembers} con {points} puntos. Acertaste {hits} de {played} pronósticos: {percent} de efectividad.",
+                $"Fueron {data.TotalMembers} participantes y {data.Weeks.Count} jornadas. Tu lugar: #{data.FinalPosition}. Tu cosecha: {points} puntos y {hits} aciertos.",
+                $"#{data.FinalPosition} de {data.TotalMembers}. {points} puntos, {hits} aciertos y una efectividad del {percent}. Esta es tu temporada."
+            })
+            : WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
+            {
+                $"Cerraste en el puesto #{data.FinalPosition} de {data.TotalMembers}. Acertaste {hits} de {played} pronósticos: {percent} de efectividad.",
+                $"Fueron {data.TotalMembers} participantes y {data.Weeks.Count} jornadas. Tu lugar: #{data.FinalPosition}. Tu cosecha: {HitsPhrase(hits)}.",
+                $"#{data.FinalPosition} de {data.TotalMembers}. {HitsPhrase(hits)} y una efectividad del {percent}. Esta es tu temporada."
+            });
 
         return Slide(
             storyId,
             "WARMUP",
             0,
             headline,
-            $"#{data.FinalPosition} de {data.TotalMembers} · {points} puntos",
+            UsesPoints(data)
+                ? $"#{data.FinalPosition} de {data.TotalMembers} · {points} puntos"
+                : $"#{data.FinalPosition} de {data.TotalMembers} · {HitsPhrase(hits)}",
             body,
             $"{percent} de efectividad");
     }
@@ -93,6 +104,39 @@ internal static class WrappedStoryFactory
         _ => null
     };
 
+    /// <summary>Jornada al inicio de frase con su artículo concordado: "La jornada 3", "Los cuartos de final".</summary>
+    private static string WeekPhrase(WrappedSeasonData data, int week)
+    {
+        var label = data.WeekLabelByNumber(week);
+        var article = Week.ArticleFor(label);
+        return char.ToUpperInvariant(article[0]) + article[1..] + char.ToLowerInvariant(label[0]) + label[1..];
+    }
+
+    /// <summary>Jornada en minúsculas con artículo para usar tras preposición: "la jornada 3", "los cuartos de final".</summary>
+    private static string WeekPhraseLower(WrappedSeasonData data, int week)
+    {
+        var label = data.WeekLabelByNumber(week);
+        return Week.ArticleFor(label) + char.ToLowerInvariant(label[0]) + label[1..];
+    }
+
+    /// <summary>True si el miembro tiene puntos (quinielas de eventos). En quinielas normales vale 0 y se habla de aciertos.</summary>
+    internal static bool UsesPoints(WrappedSeasonData data) => data.Target.TotalPoints > 0;
+
+    /// <summary>"1 acierto" / "10 aciertos".</summary>
+    internal static string HitsPhrase(int hits) => hits == 1 ? "1 acierto" : $"{hits} aciertos";
+
+    /// <summary>Sustantivo tras una cifra: "punto(s)" con puntos (texto histórico), "acierto(s)" sin puntos.</summary>
+    internal static string PointsWord(WrappedSeasonData data, int n) =>
+        UsesPoints(data) ? "punto(s)" : (n == 1 ? "acierto" : "aciertos");
+
+    /// <summary>Sustantivo para subtítulos: "puntos" con puntos (texto histórico), "aciertos" sin puntos.</summary>
+    internal static string PointsNoun(WrappedSeasonData data, int n) =>
+        UsesPoints(data) ? "puntos" : (n == 1 ? "acierto" : "aciertos");
+
+    /// <summary>Verbo concordado con la jornada: "fue"/"fueron" según el artículo del nombre.</summary>
+    private static string Verb(WrappedSeasonData data, int week, string singular, string plural) =>
+        Week.Agree(data.WeekLabelByNumber(week), singular, plural);
+
     // ---------------------------------------------------------------- S-03
 
     private static WrappedStory? BuildLoneWolf(WrappedSeasonData data)
@@ -125,7 +169,7 @@ internal static class WrappedStoryFactory
                     "Nadie más lo vio venir",
                     "Tu apuesta más solitaria"
                 }),
-                $"Jornada {match.WeekNumber} · único de {votes}",
+                $"{data.WeekLabel(match)} · único de {votes}",
                 WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
                 {
                     $"Fuiste el único de {votes} participantes que acertó {pickLabel}. Mientras todos miraban al rival, tú ya habías leído el partido.",
@@ -160,7 +204,7 @@ internal static class WrappedStoryFactory
                     "Contra todo pronóstico",
                     "Tu pick más improbable"
                 }),
-                $"Jornada {match.WeekNumber} · sorpresa",
+                $"{data.WeekLabel(match)} · sorpresa",
                 WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
                 {
                     $"Solo el {rate} del grupo acertó este partido y tú fuiste uno de ellos. La lógica decía una cosa y tú dijiste otra.",
@@ -193,12 +237,12 @@ internal static class WrappedStoryFactory
                         "La jornada en la que todo salió",
                         "Tu mejor domingo"
                     }),
-                    $"Jornada {week} · {weekHits} de {weekPicks}",
+                    $"{data.WeekLabelByNumber(week)} · {weekHits} de {weekPicks}",
                     WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
                     {
-                        $"La jornada {week} fue tu punto más alto: {weekHits} aciertos de {weekPicks} partidos. Ese fin de semana el calendario jugó para ti.",
-                        $"En la jornada {week} sumaste {weekHits} aciertos de {weekPicks}. No hubo lobo solitario, pero sí una jornada redonda.",
-                        $"Tu mejor cosecha llegó en la jornada {week}: {weekHits} de {weekPicks}. Vale como momento cumbre."
+                        $"{WeekPhrase(data, week)} {Verb(data, week, "fue", "fueron")} tu punto más alto: {weekHits} aciertos de {weekPicks} partidos. Ese fin de semana el calendario jugó para ti.",
+                        $"En {WeekPhraseLower(data, week)} sumaste {weekHits} aciertos de {weekPicks}. No hubo lobo solitario, pero sí una jornada redonda.",
+                        $"Tu mejor cosecha llegó en {WeekPhraseLower(data, week)}: {weekHits} de {weekPicks}. Vale como momento cumbre."
                     }),
                     $"{weekHits} aciertos"));
             }
@@ -235,15 +279,15 @@ internal static class WrappedStoryFactory
                 storyId,
                 "LONE_WOLF",
                 3,
-                "El Gol del Honor",
-                $"Jornada {match.WeekNumber} · {goals} goles",
+                (data.IsEsports ? "El Mapa del Honor" : "El Gol del Honor"),
+                $"{data.WeekLabel(match)} · {goals} {data.Unit}",
                 WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
                 {
-                    $"Sin sorpresas ni lobos solitarios, te quedó esto: {DisplayPick(honor.PickAbbr, match)} en un partido de {goals} goles. Un acierto honrado.",
-                    $"No fue la temporada soñada, pero {DisplayPick(honor.PickAbbr, match)} en un duelo de {goals} goles es un recuerdo que se guarda.",
-                    $"El honor también cuenta: acertar {DisplayPick(honor.PickAbbr, match)} en un partido de {goals} goles fue tu momento de la temporada."
+                    $"Sin sorpresas ni lobos solitarios, te quedó esto: {DisplayPick(honor.PickAbbr, match)} en un partido de {goals} {data.Unit}. Un acierto honrado.",
+                    $"No fue la temporada soñada, pero {DisplayPick(honor.PickAbbr, match)} en un duelo de {goals} {data.Unit} es un recuerdo que se guarda.",
+                    $"El honor también cuenta: acertar {DisplayPick(honor.PickAbbr, match)} en un partido de {goals} {data.Unit} fue tu momento de la temporada."
                 }),
-                $"{goals} goles",
+                $"{goals} {data.Unit}",
                 match));
         }
 
@@ -251,7 +295,7 @@ internal static class WrappedStoryFactory
             storyId,
             "LONE_WOLF",
             3,
-            "El Gol del Honor",
+            (data.IsEsports ? "El Mapa del Honor" : "El Gol del Honor"),
             "Temporada de aprendizaje",
             WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
             {
@@ -278,7 +322,8 @@ internal static class WrappedStoryFactory
             .ThenByDescending(p => p.MatchId)
             .FirstOrDefault();
 
-        if (humiliation is not null)
+        // En esports no hay "paliza" de goles: se omite el nivel 0 (la peor paliza).
+        if (humiliation is not null && !data.IsEsports)
         {
             var match = data.MatchOf(humiliation.MatchId);
             var difference = GoalDifference(match);
@@ -294,14 +339,14 @@ internal static class WrappedStoryFactory
                     "La paliza que aún duele",
                     "Ese partido no existió"
                 }),
-                $"Jornada {match.WeekNumber} · -{difference} goles",
+                $"{data.WeekLabel(match)} · -{difference} {data.Unit}",
                 WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
                 {
-                    $"Apostaste por {DisplayPick(humiliation.PickAbbr, match)} y te devolvieron una paliza de {difference} goles. Hay marcadores que se borran de la memoria.",
-                    $"{difference} goles de diferencia. Elegiste {DisplayPick(humiliation.PickAbbr, match)} y el partido decidió humillarte en público.",
+                    $"Apostaste por {DisplayPick(humiliation.PickAbbr, match)} y te devolvieron una paliza de {difference} {data.Unit}. Hay marcadores que se borran de la memoria.",
+                    $"{difference} {data.Unit} de diferencia. Elegiste {DisplayPick(humiliation.PickAbbr, match)} y el partido decidió humillarte en público.",
                     $"Fue tu peor tarde: {match.HomeName} {match.HomeScore} - {match.AwayScore} {match.AwayName}. Tú ibas con {DisplayPick(humiliation.PickAbbr, match)}."
                 }),
-                $"-{difference} goles",
+                $"-{difference} {data.Unit}",
                 match));
         }
 
@@ -312,7 +357,8 @@ internal static class WrappedStoryFactory
             .ThenByDescending(p => p.MatchId)
             .FirstOrDefault();
 
-        if (somnifero is not null)
+        // En esports no hay 0-0 que valga: se omite el nivel del somnífero.
+        if (somnifero is not null && !data.IsEsports)
         {
             var match = data.MatchOf(somnifero.MatchId);
 
@@ -326,7 +372,7 @@ internal static class WrappedStoryFactory
                     "Noventa minutos perdidos",
                     "El 0-0 que te noqueó"
                 }),
-                $"Jornada {match.WeekNumber} · 0-0",
+                $"{data.WeekLabel(match)} · 0-0",
                 WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
                 {
                     $"El partido terminó 0-0 y tú habías apostado por {DisplayPick(somnifero.PickAbbr, match)}. Noventa minutos que no volverán.",
@@ -355,12 +401,12 @@ internal static class WrappedStoryFactory
                     "La jornada para olvidar",
                     "El fin de semana negro"
                 }),
-                $"Jornada {week} · {weekHits} de {weekPicks}",
+                $"{data.WeekLabelByNumber(week)} · {weekHits} de {weekPicks}",
                 WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
                 {
-                    $"La jornada {week} fue la más dura: {weekHits} aciertos de {weekPicks} partidos. Hasta las malas rachas se recuerdan.",
-                    $"En la jornada {week} el marcador te dio la espalda: {weekHits} de {weekPicks}. Aprendiste que la temporada también se juega cuesta arriba.",
-                    $"Jornada {week}: {weekHits} aciertos de {weekPicks}. No hubo paliza ni 0-0 traicionero, solo un domingo gris."
+                    $"{WeekPhrase(data, week)} {Verb(data, week, "fue la más dura", "fueron los más duros")}: {weekHits} aciertos de {weekPicks} partidos. Hasta las malas rachas se recuerdan.",
+                    $"En {WeekPhraseLower(data, week)} el marcador te dio la espalda: {weekHits} de {weekPicks}. Aprendiste que la temporada también se juega cuesta arriba.",
+                    $"{data.WeekLabelByNumber(week)}: {weekHits} aciertos de {weekPicks}. {(data.IsEsports ? "Solo fue un fin de semana gris." : "No hubo paliza ni 0-0 traicionero, solo un domingo gris.")}"
                 }),
                 $"{weekHits} de {weekPicks}"));
         }
@@ -459,11 +505,11 @@ internal static class WrappedStoryFactory
             "TALISMAN",
             2,
             "Tu último acierto",
-            $"Jornada {lastMatch.WeekNumber}",
+            $"{data.WeekLabel(lastMatch)}",
             WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
             {
                 $"El último punto de la temporada llegó con {DisplayPick(lastHit.PickAbbr, lastMatch)}. No será un talismán, pero fue tuyo.",
-                $"Cerraste con {DisplayPick(lastHit.PickAbbr, lastMatch)} en la jornada {lastMatch.WeekNumber}. Poco botín, pero la última palabra fue tuya.",
+                $"Cerraste con {DisplayPick(lastHit.PickAbbr, lastMatch)} en la {data.WeekLabel(lastMatch).ToLowerInvariant()}. Poco botín, pero la última palabra fue tuya.",
                 $"La temporada se despidió con un acierto: {DisplayPick(lastHit.PickAbbr, lastMatch)}. Suficiente para irse con algo."
             }),
             "Último acierto",
@@ -578,7 +624,7 @@ internal static class WrappedStoryFactory
                 "CRYPTONITE",
                 2,
                 "El pick de última hora",
-                $"Jornada {match.WeekNumber} · a menos de 1 hora",
+                $"{data.WeekLabel(match)} · a menos de 1 hora",
                 WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
                 {
                     $"Guardaste tu pick a menos de una hora del cierre y perdiste el punto. La prisa también juega en contra: {DisplayPick(lastMinute.PickAbbr, match)} no alcanzó.",
@@ -733,7 +779,7 @@ internal static class WrappedStoryFactory
             $"{pair.Member.DisplayName} · {pair.SharedDraws} empates",
             WrappedCopy.Choose(data.Input.SeasonId, data.Target.MemberId, storyId, new[]
             {
-                $"Con {pair.Member.DisplayName} firmaron {pair.SharedDraws} empates juntos. Dos notarios del resultado más incomprendido del fútbol.",
+                $"Con {pair.Member.DisplayName} firmaron {pair.SharedDraws} empates juntos. Dos notarios del resultado más incomprendido {(data.IsEsports ? "de los esports" : "del fútbol")}.",
                 $"{pair.SharedDraws} empates apostados a la vez con {pair.Member.DisplayName}. Cuando el partido pinta cerrado, los dos lo saben.",
                 $"Tú y {pair.Member.DisplayName} coincidieron en {pair.SharedDraws} empates. Una sociedad que apuesta al X sin miedo."
             }),
@@ -775,7 +821,7 @@ internal static class WrappedStoryFactory
                 WrappedCopy.Choose(data.Input.SeasonId, data.Target.MemberId, storyId, new[]
                 {
                     $"Discreparon en {nemesis.Discrepant} de {nemesis.Common} picks ({rate}). Si uno acierta, el otro sufre.",
-                    $"Con {nemesis.Member.DisplayName} coincidieron apenas {nemesis.Coincident} de {nemesis.Common} veces. Dos formas opuestas de ver el fútbol.",
+                    $"Con {nemesis.Member.DisplayName} coincidieron apenas {nemesis.Coincident} de {nemesis.Common} veces. Dos formas opuestas de ver {(data.IsEsports ? "los esports" : "el fútbol")}.",
                     $"{nemesis.Common} picks compartidos y solo {nemesis.Coincident} coincidencias: {nemesis.Member.DisplayName} es tu némesis estadística."
                 }),
                 $"{rate} de discrepancia",
@@ -848,11 +894,11 @@ internal static class WrappedStoryFactory
                 $"Últimas {lastWeeks.Count} jornadas · +{margin}",
                 WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
                 {
-                    $"En el cierre le sacaste {margin} punto(s) a {overtaken.Member.DisplayName} y lo dejaste atrás en la tabla. Las últimas jornadas se juegan con todo.",
-                    $"{overtaken.Member.DisplayName} era tu rival directo y en las últimas {lastWeeks.Count} jornadas lo superaste por {margin} punto(s). Cacería completada.",
+                    $"En el cierre le sacaste {margin} {PointsWord(data, margin)} a {overtaken.Member.DisplayName} y lo dejaste atrás en la tabla. Las últimas jornadas se juegan con todo.",
+                    $"{overtaken.Member.DisplayName} era tu rival directo y en las últimas {lastWeeks.Count} jornadas lo superaste por {margin} {PointsWord(data, margin)}. Cacería completada.",
                     $"Recta final perfecta: {targetScore} aciertos contra los {overtaken.Score} de {overtaken.Member.DisplayName}. La persecución terminó con él detrás."
                 }),
-                $"+{margin} puntos",
+                $"+{margin} {PointsNoun(data, margin)}",
                 mentioned: overtaken.Member));
         }
 
@@ -874,11 +920,11 @@ internal static class WrappedStoryFactory
             $"Últimas {lastWeeks.Count} jornadas · -{missedBy}",
             WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
             {
-                $"Te quedaste a {missedBy} punto(s) de {chased.Member.DisplayName} en las últimas {lastWeeks.Count} jornadas. Duele más cuanto más cerca.",
-                $"{chased.Member.DisplayName} te sacó {missedBy} punto(s) en la recta final. La persecución quedó a un suspiro de la gloria.",
-                $"Perseguiste a {chased.Member.DisplayName} hasta el final y te faltaron {missedBy} punto(s). Una cacería que merecía otro cierre."
+                $"Te quedaste a {missedBy} {PointsWord(data, missedBy)} de {chased.Member.DisplayName} en las últimas {lastWeeks.Count} jornadas. Duele más cuanto más cerca.",
+                $"{chased.Member.DisplayName} te sacó {missedBy} {PointsWord(data, missedBy)} en la recta final. La persecución quedó a un suspiro de la gloria.",
+                $"Perseguiste a {chased.Member.DisplayName} hasta el final y te faltaron {missedBy} {PointsWord(data, missedBy)}. Una cacería que merecía otro cierre."
             }),
-            $"A {missedBy} punto(s)",
+            $"A {missedBy} {PointsWord(data, missedBy)}",
             mentioned: chased.Member));
     }
 
@@ -949,19 +995,19 @@ internal static class WrappedStoryFactory
                 "El pico de la temporada",
                 "Tu domingo perfecto"
             }),
-            $"Jornada {week} · {weekHits} de {weekPicks}",
+            $"{data.WeekLabelByNumber(week)} · {weekHits} de {weekPicks}",
             weekHits == 0
                 ? WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
                 {
-                    $"La jornada {week} fue tu mejor registro, aunque no alcanzó para aciertos: 0 de {weekPicks}. La constancia de votar también cuenta.",
-                    $"Sin aciertos en la jornada {week}, pero con {weekPicks} picks firmados. A veces la racha es simplemente no rendirse.",
-                    $"La jornada {week} quedó en cero de {weekPicks}. El próximo torneo empieza igual para todos y ahí se rompe la mala racha."
+                    $"{WeekPhrase(data, week)} {Verb(data, week, "fue", "fueron")} tu mejor registro, aunque no alcanzó para aciertos: 0 de {weekPicks}. La constancia de votar también cuenta.",
+                    $"Sin aciertos en {WeekPhraseLower(data, week)}, pero con {weekPicks} picks firmados. A veces la racha es simplemente no rendirse.",
+                    $"{WeekPhrase(data, week)} {Verb(data, week, "quedó", "quedaron")} en cero de {weekPicks}. El próximo torneo empieza igual para todos y ahí se rompe la mala racha."
                 })
                 : WrappedCopy.Choose(data.Input.SeasonId, member.MemberId, storyId, new[]
                 {
-                    $"La jornada {week} fue tu pico: {weekHits} aciertos de {weekPicks}. Sin racha de cuatro, pero con un fin de semana para recordar.",
-                    $"Tu mejor fin de semana fue el de la jornada {week}: {weekHits} de {weekPicks}. Ese domingo el marcador estuvo de tu lado.",
-                    $"Jornada {week}: {weekHits} aciertos de {weekPicks}. No hubo racha histórica, pero sí un pico que vale la pena contar."
+                    $"{WeekPhrase(data, week)} {Verb(data, week, "fue", "fueron")} tu pico: {weekHits} aciertos de {weekPicks}. Sin racha de cuatro, pero con un fin de semana para recordar.",
+                    $"Tu mejor fin de semana fue el de {WeekPhraseLower(data, week)}: {weekHits} de {weekPicks}. Ese domingo el marcador estuvo de tu lado.",
+                    $"{data.WeekLabelByNumber(week)}: {weekHits} aciertos de {weekPicks}. No hubo racha histórica, pero sí un pico que vale la pena contar."
                 }),
             $"{weekHits} aciertos"));
     }
@@ -974,6 +1020,8 @@ internal static class WrappedStoryFactory
         var member = data.Target;
         var picks = data.PicksOf(member.MemberId);
         if (picks.Count == 0) return null;
+        // En esports no hay empates (Sport.HasDraw == false) ni duelos de pocos goles: la historia no aplica.
+        if (data.IsEsports) return null;
 
         var draws = data.DrawsPicked(member.MemberId);
         var share = (double)draws / picks.Count;

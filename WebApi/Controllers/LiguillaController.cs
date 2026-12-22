@@ -68,7 +68,7 @@ public class LiguillaController : ControllerBase
             {
                 Data = overview,
                 isSuccess = true,
-                Message = "Overview de Liguilla obtenido exitosamente."
+                Message = "Overview de Pick'em obtenido exitosamente."
             });
         }
         catch (InvalidOperationException ex)
@@ -117,7 +117,7 @@ public class LiguillaController : ControllerBase
             {
                 Data = result,
                 isSuccess = true,
-                Message = "¡Pronóstico de Liguilla registrado exitosamente!"
+                Message = "¡Pronóstico de Pick'em registrado exitosamente!"
             });
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
@@ -152,7 +152,7 @@ public class LiguillaController : ControllerBase
             {
                 Data = result,
                 isSuccess = true,
-                Message = "¡Pronóstico de Liguilla registrado exitosamente!"
+                Message = "¡Pronóstico de Pick'em registrado exitosamente!"
             });
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
@@ -182,7 +182,7 @@ public class LiguillaController : ControllerBase
             {
                 Data = standings,
                 isSuccess = true,
-                Message = "Posiciones de Pick'em Liguilla obtenidas exitosamente."
+                Message = "Posiciones de Pick'em obtenidas exitosamente."
             });
         }
         catch (InvalidOperationException ex)
@@ -248,7 +248,7 @@ public class LiguillaController : ControllerBase
             {
                 Data = success,
                 isSuccess = true,
-                Message = "Simulación de Liguilla sembrada con los standings de hoy."
+                Message = "Simulación de Pick'em sembrada con los standings de hoy."
             });
         }
         catch (Exception ex)

@@ -457,7 +457,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
             var content = new NotificationContent(
                 NotificationCategories.Deadline,
                 $"DEADLINE_LOCKED:w{week.Id}:q{quiniela.Id}",
-                $"🔒 Jornada {week.WeekNumber} bloqueada",
+                $"🔒 {week.DisplayName} {week.Agree("bloqueada", "bloqueados")}",
                 "¡Ha comenzado el primer partido! Los pronósticos están bloqueados y han sido revelados.",
                 $"/fixtures?weekId={week.Id}",
                 new { type = "week_locked", weekId = week.Id, weekNumber = week.WeekNumber });
@@ -621,7 +621,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
 
                 var podiumLine = isFinalRegularWeek ? null : await BuildPodiumLineAsync(bulletinApp, quiniela.Id, week.Id);
 
-                var scoredTitle = $"🏆 ¡Jornada {week.WeekNumber} finalizada!";
+                var scoredTitle = $"🏆 ¡{week.DisplayName} {week.Agree("finalizada", "finalizados")}!";
                 var scoredMessage = podiumLine is null
                     ? "Se han calculado los resultados, galardones y la tabla de posiciones."
                     : $"Podio: {podiumLine}. Revisa los resultados, galardones y la tabla de posiciones.";
@@ -785,7 +785,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
                     if (podiumLine is null) continue;
 
                     var payload = new PushNotificationPayload(
-                        Title: $"🏅 ¡Así quedó el podio de la Jornada {week.WeekNumber}!",
+                        Title: $"🏅 ¡Así quedó el podio de {week.DisplayNameWithArticle}!",
                         Message: $"{podiumLine}. Mira cómo quedó la tabla y la crónica de la jornada en {quiniela.Name}.",
                         Url: "/standings",
                         Data: new { type = "week_podium", weekId = week.Id, weekNumber = week.WeekNumber, quinielaId = quiniela.Id }
@@ -813,6 +813,9 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
 
         return sent;
     }
+
+    /// <summary>Nombre de jornada al inicio de oración: "La jornada 5", "Los cuartos de final inferior", "La semana 1".</summary>
+    public static string WeekSentenceName(Week week) => week.DisplayNameSentence;
 
     internal static bool IsFinalRegularWeek(League? league, Week week) =>
         league is not null && league.UsesEspn && league.WeeksCount > 0 && week.WeekNumber == league.WeeksCount;
@@ -942,8 +945,8 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
                 var content = new NotificationContent(
                     NotificationCategories.WeekOpen,
                     $"WEEK_OPEN:w{nextWeek.Id}",
-                    $"🟢 ¡Jornada {nextWeek.WeekNumber} disponible!",
-                    $"La jornada {nextWeek.WeekNumber} ya está abierta para ingresar pronósticos en {{quinielas}}.",
+                    $"🟢 ¡{nextWeek.DisplayName} {nextWeek.Agree("disponible", "disponibles")}!",
+                    $"{WeekSentenceName(nextWeek)} {nextWeek.Agree("ya está abierta", "ya están abiertos")} para ingresar pronósticos en {{quinielas}}.",
                     $"/fixtures?weekId={nextWeek.Id}",
                     new { type = "week_published", weekId = nextWeek.Id, weekNumber = nextWeek.WeekNumber });
 

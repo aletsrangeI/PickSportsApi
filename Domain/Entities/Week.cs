@@ -31,11 +31,44 @@ public class Week : BaseAuditableEntity
     /// <summary>Nombre precedido de su artículo: "la Jornada 7", "los Cuartos de final inferior". Solo lectura.</summary>
     public string DisplayNameWithArticle => ArticleFor(DisplayName) + DisplayName;
 
+    /// <summary>Nombre al inicio de oración: "La jornada 5", "Los cuartos de final inferior", "La semana 1". Solo lectura.</summary>
+    public string DisplayNameSentence
+    {
+        get
+        {
+            var name = DisplayName;
+            var article = ArticleFor(name);
+            return char.ToUpperInvariant(article[0]) + article[1..] + char.ToLowerInvariant(name[0]) + name[1..];
+        }
+    }
+
     /// <summary>Artículo que corresponde a un nombre de jornada: "los " para Cuartos y Octavos, "la " en el resto.</summary>
     public static string ArticleFor(string displayName) =>
-        displayName.StartsWith("Cuartos", StringComparison.Ordinal) || displayName.StartsWith("Octavos", StringComparison.Ordinal)
+        PluralNamePrefixes.Any(p => displayName.StartsWith(p, StringComparison.Ordinal))
             ? "los "
             : "la ";
+
+    // Nombres masculinos plurales de eliminatoria ("los cuartos", "los playoffs"); el resto es femenino singular.
+    private static readonly string[] PluralNamePrefixes = { "Cuartos", "Octavos", "Dieciseisavos", "Playoffs" };
+
+    /// <summary>
+    /// Concordancia con el nombre de la jornada. Devuelve <paramref name="singularFeminine"/> para "la ...",
+    /// el masculino singular (terminación -a cambiada por -o) para "el ..." y <paramref name="pluralMasculine"/>
+    /// para "los ...". Ej.: Agree("Jornada 5", "bloqueada", "bloqueados") => "bloqueada".
+    /// </summary>
+    public static string Agree(string displayName, string singularFeminine, string pluralMasculine)
+    {
+        var article = ArticleFor(displayName);
+        return article switch
+        {
+            "el " => singularFeminine.EndsWith('a') ? singularFeminine[..^1] + "o" : singularFeminine,
+            "los " => pluralMasculine,
+            _ => singularFeminine
+        };
+    }
+
+    /// <summary>Concordancia con el nombre de esta jornada. Ver <see cref="Agree(string, string, string)"/>.</summary>
+    public string Agree(string singularFeminine, string pluralMasculine) => Agree(DisplayName, singularFeminine, pluralMasculine);
 
     public Season Season { get; set; } = null!;
     public CompetitionStage? Stage { get; set; }

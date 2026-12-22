@@ -105,7 +105,7 @@ public class SeasonWrappedEngineTests
         result.TotalMembers.Should().Be(3);
         result.ArchetypeCode.Should().Be("CONSERVADOR_SILLON");
         StoryIdsOf(result).Should().Equal("S-01", "S-02", "S-03", "S-04", "S-06", "S-08", "S-12");
-        StatOf(result, "Puntos").Should().Be("0");
+        StatOf(result, "Aciertos").Should().Be("0");
         StatOf(result, "Efectividad").Should().Be("0%");
         StatOf(result, "Mejor racha").Should().Be("0");
         StatOf(result, "Mejor jornada").Should().Be("0");
@@ -166,7 +166,7 @@ public class SeasonWrappedEngineTests
         result.ArchetypeCode.Should().Be("CONSERVADOR_SILLON");
         result.FinalPosition.Should().Be(1);
         result.TotalMembers.Should().Be(1);
-        StatOf(result, "Puntos").Should().Be("0");
+        StatOf(result, "Aciertos").Should().Be("0");
         StatOf(result, "Efectividad").Should().Be("0%");
         StatOf(result, "Mejor racha").Should().Be("0");
         StatOf(result, "Mejor jornada").Should().Be("0");

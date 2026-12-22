@@ -119,6 +119,24 @@ internal static class WrappedArchetypes
         GuardianHonor
     };
 
+    /// <summary>Descripciones de arquetipos que mencionan "cancha" (fútbol), reemplazadas en quinielas de esports.</summary>
+    private static readonly IReadOnlyDictionary<string, string> EsportsDescriptions = new Dictionary<string, string>
+    {
+        ["MARQUES_LOCALIA"] = "Más del 65% de tus aciertos fueron victorias del equipo local. Leer el lado de casa es tu sello y tú lo sabes mejor que nadie.",
+        ["CONQUISTADOR_PATIO_AJENO"] = "Ganaste más como visitante que muchos desde su lado. El terreno ajeno no te intimida."
+    };
+
+    /// <summary>Adapta el arquetipo a esports: sin textos de fútbol (cancha, ⚽).</summary>
+    public static WrappedArchetypeResult ForEsports(WrappedArchetypeResult archetype)
+    {
+        if (EsportsDescriptions.TryGetValue(archetype.Code, out var description))
+        {
+            archetype = archetype with { Description = description };
+        }
+
+        return archetype.Emoji == "⚽" ? archetype with { Emoji = "🎮" } : archetype;
+    }
+
     public static WrappedArchetypeResult Resolve(WrappedSeasonData data)
     {
         var memberId = data.Target.MemberId;

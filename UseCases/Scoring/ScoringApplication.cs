@@ -225,7 +225,7 @@ public class ScoringApplication : IScoringApplication
         var finishedMatchesCount = matches.Count(m => string.Equals(m.StatusState, "post", StringComparison.OrdinalIgnoreCase));
 
         response.isSuccess = true;
-        response.Message = $"{week.DisplayName} calificada exitosamente. {finishedMatchesCount} partidos procesados, {weekPicks.Count} picks evaluados y {awards.Count} galardones asignados.";
+        response.Message = $"{week.DisplayName} {week.Agree("calificada", "calificados")} exitosamente. {finishedMatchesCount} partidos procesados, {weekPicks.Count} picks evaluados y {awards.Count} galardones asignados.";
         response.Data = new ScoreWeekResultDto
         {
             QuinielaId = quinielaId,

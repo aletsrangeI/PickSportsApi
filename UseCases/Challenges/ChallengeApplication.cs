@@ -82,7 +82,8 @@ public class ChallengeApplication : IChallengeApplication
         var allPicks = (await _unitOfWork.Picks.GetAllPicksForQuinielaAsync(quinielaId))?.ToList() ?? new List<Pick>();
         var awards = (await _unitOfWork.WeeklyAwards.GetAllAwardsForQuinielaAsync(quinielaId))?.ToList() ?? new List<WeeklyAward>();
 
-        _scoringEngine.EvaluatePicksAndMatches(matches, weekPicks, members.Count, isEsports: await IsEsportsQuinielaAsync(quinielaId));
+        var isEsports = await IsEsportsQuinielaAsync(quinielaId);
+        _scoringEngine.EvaluatePicksAndMatches(matches, weekPicks, members.Count, isEsports: isEsports);
         var weeklyStandings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches);
         var generalStandings = _scoringEngine.CalculateGeneralStandings(members, allPicks, week.SeasonId, week.WeekNumber, awards);
 
@@ -92,7 +93,7 @@ public class ChallengeApplication : IChallengeApplication
         var result = new List<ChallengeDto>();
         foreach (var challenge in challenges.Where(c => c.Status != "CANCELLED"))
         {
-            var dto = MapToChallengeDto(challenge, week, memberMap, matchMap, matches, weekPicks, weeklyStandings, generalStandings);
+            var dto = MapToChallengeDto(challenge, week, memberMap, matchMap, matches, weekPicks, weeklyStandings, generalStandings, isEsports);
             result.Add(dto);
         }
 
@@ -121,6 +122,7 @@ public class ChallengeApplication : IChallengeApplication
         var members = (await _unitOfWork.QuinielaMembers.GetMembersAsync(quinielaId))?.ToList() ?? new List<QuinielaMember>();
         var memberMap = members.ToDictionary(m => m.Id);
         var result = new List<ChallengeDto>();
+        var isEsports = await IsEsportsQuinielaAsync(quinielaId);
 
         foreach (var challenge in pendingChallenges)
         {
@@ -136,7 +138,7 @@ public class ChallengeApplication : IChallengeApplication
 
             var matchMap = matches.ToDictionary(m => m.Id);
             var weekPicks = (await _unitOfWork.Picks.GetAllPicksForWeekAsync(quinielaId, week.Id))?.ToList() ?? new List<Pick>();
-            var dto = MapToChallengeDto(challenge, week, memberMap, matchMap, matches, weekPicks, null, null);
+            var dto = MapToChallengeDto(challenge, week, memberMap, matchMap, matches, weekPicks, null, null, isEsports);
             result.Add(dto);
         }
 
@@ -233,6 +235,7 @@ public class ChallengeApplication : IChallengeApplication
         }
 
         // Validaciones específicas por tipo de reto para el creador
+        var isEsports = await IsEsportsQuinielaAsync(quinielaId);
         string? creatorWinnerAbbr = null;
         int? creatorHomeScore = null;
         int? creatorAwayScore = null;
@@ -251,6 +254,10 @@ public class ChallengeApplication : IChallengeApplication
             }
 
             creatorWinnerAbbr = dto.CreatorPredictedWinnerAbbr.Trim().ToUpperInvariant();
+            if (creatorWinnerAbbr == "EMPATE" && !await SportAllowsDrawAsync(quinielaId))
+            {
+                throw new ArgumentException("En este deporte no hay empate: elige un equipo.");
+            }
         }
         else if (challengeType == "EXACT_SCORE")
         {
@@ -262,7 +269,7 @@ public class ChallengeApplication : IChallengeApplication
             if (!dto.CreatorPredictedHomeScore.HasValue || !dto.CreatorPredictedAwayScore.HasValue
                 || dto.CreatorPredictedHomeScore.Value < 0 || dto.CreatorPredictedAwayScore.Value < 0)
             {
-                throw new ArgumentException("Debes ingresar un marcador exacto válido (goles >= 0).");
+                throw new ArgumentException($"Debes ingresar un marcador exacto válido ({(isEsports ? "mapas" : "goles")} >= 0).");
             }
 
             creatorHomeScore = dto.CreatorPredictedHomeScore.Value;
@@ -272,7 +279,7 @@ public class ChallengeApplication : IChallengeApplication
         {
             if (!dto.CreatorPredictedTotalGoals.HasValue || dto.CreatorPredictedTotalGoals.Value < 0)
             {
-                throw new ArgumentException("Debes ingresar una predicción válida para el total de goles de la jornada.");
+                throw new ArgumentException($"Debes ingresar una predicción válida para el total de {(isEsports ? "mapas" : "goles")} de la jornada.");
             }
 
             creatorTotalGoals = dto.CreatorPredictedTotalGoals.Value;
@@ -364,7 +371,7 @@ public class ChallengeApplication : IChallengeApplication
 
         var matchMap = matches.ToDictionary(m => m.Id);
         var weekPicks = (await _unitOfWork.Picks.GetAllPicksForWeekAsync(quinielaId, weekId))?.ToList() ?? new List<Pick>();
-        return MapToChallengeDto(challenge, week, memberMap, matchMap, matches, weekPicks, null, null);
+        return MapToChallengeDto(challenge, week, memberMap, matchMap, matches, weekPicks, null, null, isEsports);
     }
 
     public async Task<ChallengeDto> RespondChallengeAsync(
@@ -431,6 +438,7 @@ public class ChallengeApplication : IChallengeApplication
         }
 
         var now = DateTime.UtcNow;
+        var isEsports = await IsEsportsQuinielaAsync(quinielaId);
 
         if (action == "DECLINE")
         {
@@ -457,6 +465,11 @@ public class ChallengeApplication : IChallengeApplication
                 }
 
                 var normalizedPick = dto.PredictedWinnerAbbr.Trim().ToUpperInvariant();
+                if (normalizedPick == "EMPATE" && !await SportAllowsDrawAsync(quinielaId))
+                {
+                    throw new ArgumentException("En este deporte no hay empate: elige un equipo.");
+                }
+
                 bool isTaken = acceptedParticipants.Any(p =>
                     string.Equals(p.PredictedWinnerAbbr?.Trim(), normalizedPick, StringComparison.OrdinalIgnoreCase));
 
@@ -491,7 +504,7 @@ public class ChallengeApplication : IChallengeApplication
             {
                 if (!dto.PredictedTotalGoals.HasValue || dto.PredictedTotalGoals.Value < 0)
                 {
-                    throw new ArgumentException("Debes ingresar tu predicción de total de goles para aceptar este reto.");
+                    throw new ArgumentException($"Debes ingresar tu predicción de total de {(isEsports ? "mapas" : "goles")} para aceptar este reto.");
                 }
 
                 bool isTaken = acceptedParticipants.Any(p =>
@@ -499,7 +512,7 @@ public class ChallengeApplication : IChallengeApplication
 
                 if (isTaken)
                 {
-                    throw new InvalidOperationException($"La predicción de {dto.PredictedTotalGoals.Value} goles ya fue elegida por otro participante en este reto.");
+                    throw new InvalidOperationException($"La predicción de {dto.PredictedTotalGoals.Value} {(isEsports ? "mapas" : "goles")} ya fue elegida por otro participante en este reto.");
                 }
 
                 participant.PredictedTotalGoals = dto.PredictedTotalGoals.Value;
@@ -560,7 +573,7 @@ public class ChallengeApplication : IChallengeApplication
 
         var matchMap = matches.ToDictionary(m => m.Id);
         var weekPicks = (await _unitOfWork.Picks.GetAllPicksForWeekAsync(quinielaId, week.Id))?.ToList() ?? new List<Pick>();
-        return MapToChallengeDto(challenge, week, memberMap, matchMap, matches, weekPicks, null, null);
+        return MapToChallengeDto(challenge, week, memberMap, matchMap, matches, weekPicks, null, null, isEsports);
     }
 
     public async Task<ChallengeDto> SettleDebtAsync(
@@ -630,7 +643,8 @@ public class ChallengeApplication : IChallengeApplication
             matches,
             weekPicks,
             null,
-            null);
+            null,
+            await IsEsportsQuinielaAsync(quinielaId));
     }
 
     public async Task<bool> CancelChallengeAsync(
@@ -787,7 +801,8 @@ public class ChallengeApplication : IChallengeApplication
         var allPicks = (await _unitOfWork.Picks.GetAllPicksForQuinielaAsync(quinielaId))?.ToList() ?? new List<Pick>();
         var awards = (await _unitOfWork.WeeklyAwards.GetAllAwardsForQuinielaAsync(quinielaId))?.ToList() ?? new List<WeeklyAward>();
 
-        _scoringEngine.EvaluatePicksAndMatches(matches, weekPicks, members.Count, isEsports: await IsEsportsQuinielaAsync(quinielaId));
+        var isEsports = await IsEsportsQuinielaAsync(quinielaId);
+        _scoringEngine.EvaluatePicksAndMatches(matches, weekPicks, members.Count, isEsports: isEsports);
         var weeklyStandings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches);
         var generalStandings = week != null
             ? _scoringEngine.CalculateGeneralStandings(members, allPicks, week.SeasonId, week.WeekNumber, awards)
@@ -811,7 +826,8 @@ public class ChallengeApplication : IChallengeApplication
                 matches,
                 weekPicks,
                 weeklyStandings,
-                generalStandings);
+                generalStandings,
+                isEsports);
 
             challenge.Status = resolution.FinalStatus;
             challenge.ResolutionSummary = resolution.ResolutionSummary;
@@ -852,6 +868,19 @@ public class ChallengeApplication : IChallengeApplication
         return league?.UsesEspn == false;
     }
 
+    /// <summary>Indica si el deporte de la quiniela admite empate (Sport.HasDraw). Sin deporte cargado => true (conserva lo actual).</summary>
+    private async Task<bool> SportAllowsDrawAsync(int quinielaId)
+    {
+        var quiniela = _unitOfWork.Quinielas == null ? null : await _unitOfWork.Quinielas.GetAsync(quinielaId);
+        if (quiniela?.LeagueId is not int leagueId || _unitOfWork.Leagues == null) return true;
+
+        var league = await _unitOfWork.Leagues.GetAsync(leagueId);
+        if (league == null || _unitOfWork.Sports == null) return true;
+
+        var sport = await _unitOfWork.Sports.GetAsync(league.SportId);
+        return sport?.HasDraw ?? true;
+    }
+
     private static bool IsWeekLocked(Week week, List<Match> matches)
     {
         if (!string.Equals(week.Status, "PUBLISHED", StringComparison.OrdinalIgnoreCase))
@@ -888,7 +917,8 @@ public class ChallengeApplication : IChallengeApplication
         List<Match> matches,
         List<Pick> weekPicks,
         List<MemberStandingDto>? weeklyStandings,
-        List<MemberStandingDto>? generalStandings)
+        List<MemberStandingDto>? generalStandings,
+        bool isEsports = false)
     {
         var creatorMember = challenge.CreatorMember ?? memberMap.GetValueOrDefault(challenge.CreatorMemberId);
         Match? targetMatch = challenge.TargetMatch;
@@ -975,7 +1005,7 @@ public class ChallengeApplication : IChallengeApplication
             Participants = participantDtos
         };
 
-        _challengeScoringEngine.EvaluateLiveState(dto, matches, weekPicks, weeklyStandings, generalStandings);
+        _challengeScoringEngine.EvaluateLiveState(dto, matches, weekPicks, weeklyStandings, generalStandings, isEsports);
 
         if (!dto.DoubleLifeEvents.Any() && persistedDoubleLife.Any())
         {

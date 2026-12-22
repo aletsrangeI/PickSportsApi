@@ -16,7 +16,8 @@ public class ChallengeScoringEngine
         IEnumerable<Match> matches,
         IEnumerable<Pick> picks,
         IEnumerable<MemberStandingDto>? weeklyStandings = null,
-        IEnumerable<MemberStandingDto>? generalStandings = null)
+        IEnumerable<MemberStandingDto>? generalStandings = null,
+        bool isEsports = false)
     {
         var acceptedParticipants = challenge.Participants
             .Where(p => p.Status == "ACCEPTED")
@@ -42,7 +43,7 @@ public class ChallengeScoringEngine
             "MATCH_WINNER" => ResolveMatchWinnerChallenge(challenge, acceptedParticipants, matchesList),
             "EXACT_SCORE" => ResolveExactScoreChallenge(challenge, acceptedParticipants, matchesList),
             "SUDDEN_DEATH" => ResolveSuddenDeathChallenge(challenge, acceptedParticipants, matchesList, picksList),
-            "TOTAL_GOALS" => ResolveTotalGoalsChallenge(challenge, acceptedParticipants, matchesList),
+            "TOTAL_GOALS" => ResolveTotalGoalsChallenge(challenge, acceptedParticipants, matchesList, isEsports),
             _ => throw new ArgumentException($"Tipo de reto no soportado: {challenge.ChallengeType}")
         };
     }
@@ -56,7 +57,8 @@ public class ChallengeScoringEngine
         IEnumerable<Match> matches,
         IEnumerable<Pick> picks,
         IEnumerable<MemberStandingDto>? weeklyStandings = null,
-        IEnumerable<MemberStandingDto>? generalStandings = null)
+        IEnumerable<MemberStandingDto>? generalStandings = null,
+        bool isEsports = false)
     {
         var matchesList = matches.ToList();
         var picksList = picks.ToList();
@@ -74,7 +76,7 @@ public class ChallengeScoringEngine
         switch (challengeDto.ChallengeType)
         {
             case "TOTAL_GOALS":
-                EvaluateLiveTotalGoals(challengeDto, acceptedParticipants, matchesList);
+                EvaluateLiveTotalGoals(challengeDto, acceptedParticipants, matchesList, isEsports);
                 break;
 
             case "SUDDEN_DEATH":
@@ -519,9 +521,13 @@ public class ChallengeScoringEngine
     private ChallengeResolutionResult ResolveTotalGoalsChallenge(
         QuinielaChallenge challenge,
         List<QuinielaChallengeParticipant> participants,
-        List<Match> matches)
+        List<Match> matches,
+        bool isEsports = false)
     {
         int actualTotalGoals = matches.Sum(m => m.HomeScore + m.AwayScore);
+        // Esports (PandaScore): el total son mapas ganados; en fútbol, goles.
+        string unit = isEsports ? "mapas" : "goles";
+        string icon = isEsports ? "🎮" : "⚽";
 
         var evaluations = participants.Select(p =>
         {
@@ -544,7 +550,7 @@ public class ChallengeScoringEngine
             {
                 FinalStatus = "RESOLVED_NO_WINNER",
                 ParticipantOutcomes = participants.ToDictionary(p => p.MemberId, _ => "NO_WINNER_BUST"),
-                ResolutionSummary = $"🤡 Todos se pasaron de optimistas: Hubo {actualTotalGoals} goles en la jornada y todos los participantes predijeron más goles. Nadie gana la apuesta.",
+                ResolutionSummary = $"🤡 Todos se pasaron de optimistas: Hubo {actualTotalGoals} {unit} en la jornada y todos los participantes predijeron más {unit}. Nadie gana la apuesta.",
                 ActualTotalGoals = actualTotalGoals
             };
         }
@@ -574,8 +580,8 @@ public class ChallengeScoringEngine
             }
 
             string loserAlias = worstContender.Participant.Member?.Alias ?? $"Jugador {worstContender.Participant.MemberId}";
-            string reason = worstContender.IsBusted ? $"se pasó con {worstContender.PredictedGoals} goles" : $"se quedó muy lejos con {worstContender.PredictedGoals} goles";
-            string summary = $"🤡 Modalidad 'El Último Paga': {loserAlias} {reason} (Total real: {actualTotalGoals} goles) y le toca pagar la apuesta: {challenge.StakesDescription}.";
+            string reason = worstContender.IsBusted ? $"se pasó con {worstContender.PredictedGoals} {unit}" : $"se quedó muy lejos con {worstContender.PredictedGoals} {unit}";
+            string summary = $"🤡 Modalidad 'El Último Paga': {loserAlias} {reason} (Total real: {actualTotalGoals} {unit}) y le toca pagar la apuesta: {challenge.StakesDescription}.";
 
             return new ChallengeResolutionResult
             {
@@ -602,7 +608,7 @@ public class ChallengeScoringEngine
             }
 
             string winnerNames = string.Join(", ", bestContenders.Select(b => b.Participant.Member?.Alias ?? $"Jugador {b.Participant.MemberId}"));
-            string summary = $"⚽ ¡Cálculo de cirujano! Con un total de {actualTotalGoals} goles en la jornada, {winnerNames} ganó con {bestContenders.First().PredictedGoals} goles sin pasarse. Se lleva la apuesta: {challenge.StakesDescription}.";
+            string summary = $"{icon} ¡Cálculo de cirujano! Con un total de {actualTotalGoals} {unit} en la jornada, {winnerNames} ganó con {bestContenders.First().PredictedGoals} {unit} sin pasarse. Se lleva la apuesta: {challenge.StakesDescription}.";
 
             return new ChallengeResolutionResult
             {
@@ -623,9 +629,11 @@ public class ChallengeScoringEngine
     private void EvaluateLiveTotalGoals(
         ChallengeDto challengeDto,
         List<ChallengeParticipantDto> participants,
-        List<Match> matches)
+        List<Match> matches,
+        bool isEsports = false)
     {
         int currentGoals = matches.Sum(m => m.HomeScore + m.AwayScore);
+        string unit = isEsports ? "mapas" : "goles";
         challengeDto.ActualTotalGoals = currentGoals;
 
         bool isResolved = string.Equals(challengeDto.Status, "RESOLVED_WITH_WINNER", StringComparison.OrdinalIgnoreCase) ||
@@ -654,12 +662,12 @@ public class ChallengeScoringEngine
                 if (currentGoals > pred)
                 {
                     p.IsBusted = true;
-                    p.CurrentLiveValue = $"💥 Se pasó ({pred} goles, van {currentGoals})";
+                    p.CurrentLiveValue = $"💥 Se pasó ({pred} {unit}, van {currentGoals})";
                 }
                 else
                 {
                     p.IsBusted = false;
-                    p.CurrentLiveValue = $"Predijo {pred} goles (Faltan {pred - currentGoals})";
+                    p.CurrentLiveValue = $"Predijo {pred} {unit} (Faltan {pred - currentGoals})";
                 }
             }
         }

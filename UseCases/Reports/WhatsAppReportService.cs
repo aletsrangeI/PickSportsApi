@@ -149,14 +149,21 @@ public class WhatsAppReportService : IWhatsAppReportService
         var weeklyStandings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches);
         var finishedMatches = matches.Where(m => string.Equals(m.StatusState, "post", StringComparison.OrdinalIgnoreCase)).ToList();
 
+        // Esports (PandaScore): marcadores = mapas ganados; sin goleadas, 0-0 ni empates.
+        var league = quiniela.LeagueId.HasValue ? await _unitOfWork.Leagues.GetAsync(quiniela.LeagueId.Value) : null;
+        var isEsports = league?.UsesEspn == false;
+
         var sb = new StringBuilder();
         sb.AppendLine($"🏆 *REPORTE OFICIAL QUINIELA - {week.DisplayName.ToUpperInvariant()}* 🏆\n");
 
-        sb.AppendLine("⚽ *RESUMEN DE MARCADORES*");
+        sb.AppendLine($"{(isEsports ? "🎮" : "⚽")} *RESUMEN DE MARCADORES*");
         foreach (var m in matches)
         {
+            if (isEsports && m.HomeScore == 0 && m.AwayScore == 0) continue;
+
             if (string.Equals(m.StatusState, "post", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(m.WinnerAbbr))
             {
+                if (isEsports && m.WinnerAbbr == "EMPATE") continue;
                 var desc = m.WinnerAbbr == "EMPATE" ? "(EMPATE)" : $"(Gana {m.WinnerAbbr})";
                 var upset = m.IsUpset ? " 🚨" : "";
                 sb.AppendLine($"▪️ {m.HomeTeam?.Name ?? "Local"} {m.HomeScore} - {m.AwayScore} {m.AwayTeam?.Name ?? "Visita"} {desc}{upset}");
@@ -172,7 +179,7 @@ public class WhatsAppReportService : IWhatsAppReportService
 
             string extra = "";
             if (p.UpsetHits > 0) extra += " 🔮";
-            if (p.Humillaciones > 0) extra += " 🤡";
+            if (p.Humillaciones > 0 && !isEsports) extra += " 🤡";
 
             sb.AppendLine($"{medal} *{rank}. {p.Alias}* - {p.Hits} aciertos ({p.AccuracyPct}%){extra}");
         }
@@ -197,10 +204,19 @@ public class WhatsAppReportService : IWhatsAppReportService
         sb.AppendLine("\n🎭 *LOS GALARDONES DE LA SEMANA*");
         sb.AppendLine($"🏆 *MVP:* *{mvp}*");
         sb.AppendLine($"🔮 *Rey de las Sorpresas:* *{reyesSorpresa}*");
-        sb.AppendLine($"🤡 *El Humillado:* *{humillados}*");
-        sb.AppendLine($"😴 *Víctima del Somnífero:* *{dormidos}*");
-        sb.AppendLine($"🤷‍♂️ *Rey del Empate Fallido:* *{reyesEmpate}*");
-        sb.AppendLine("\n¡Felicidades a los que sumaron y suerte en la próxima jornada! ⚽🍻");
+        if (!isEsports)
+        {
+            sb.AppendLine($"🤡 *El Humillado:* *{humillados}*");
+        }
+        if (!isEsports)
+        {
+            sb.AppendLine($"😴 *Víctima del Somnífero:* *{dormidos}*");
+        }
+        if (!isEsports)
+        {
+            sb.AppendLine($"🤷‍♂️ *Rey del Empate Fallido:* *{reyesEmpate}*");
+        }
+        sb.AppendLine($"\n¡Felicidades a los que sumaron y suerte en la próxima jornada! {(isEsports ? "🎮🍻" : "⚽🍻")}");
 
         response.isSuccess = true;
         response.Message = "Periódico del Lunes generado.";

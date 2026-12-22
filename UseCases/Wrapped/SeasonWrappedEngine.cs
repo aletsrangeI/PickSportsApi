@@ -14,6 +14,11 @@ public class SeasonWrappedEngine
 
         var data = new WrappedSeasonData(input);
         var archetype = WrappedArchetypes.Resolve(data);
+        // Sin textos de fútbol (cancha, ⚽) en quinielas de esports.
+        if (data.IsEsports)
+        {
+            archetype = WrappedArchetypes.ForEsports(archetype);
+        }
 
         var slides = new List<WrappedSlideDto>
         {
@@ -72,7 +77,10 @@ public class SeasonWrappedEngine
         // Exactamente 4 estadisticas: la cuarta depende de la singularidad del miembro.
         var stats = new List<WrappedCardStatDto>
         {
-            new() { Label = "Puntos", Value = member.TotalPoints.ToString(System.Globalization.CultureInfo.InvariantCulture) },
+            // Sin puntos (quinielas normales) la tarjeta muestra los aciertos, la misma cifra de la historia.
+            WrappedStoryFactory.UsesPoints(data)
+                ? new() { Label = "Puntos", Value = member.TotalPoints.ToString(System.Globalization.CultureInfo.InvariantCulture) }
+                : new() { Label = "Aciertos", Value = hits.ToString(System.Globalization.CultureInfo.InvariantCulture) },
             new() { Label = "Efectividad", Value = effectiveness },
             new() { Label = "Mejor racha", Value = bestStreak.ToString(System.Globalization.CultureInfo.InvariantCulture) }
         };

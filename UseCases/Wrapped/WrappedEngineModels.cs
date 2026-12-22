@@ -27,7 +27,9 @@ public record WrappedMatchInfo(
     int AwayScore,
     string? WinnerAbbr,
     bool IsUpset,
-    string? DerbyName);
+    string? DerbyName,
+    // Nombre visible de la jornada (Week.DisplayName): "Jornada 7" en fútbol, "Semana 1" en esports.
+    string? WeekName = null);
 
 public record WrappedPickInfo(
     int MemberId,
@@ -53,4 +55,6 @@ public record WrappedEngineInput(
     IReadOnlyList<WrappedMemberInfo> Members,
     IReadOnlyList<WrappedMatchInfo> Matches,
     IReadOnlyList<WrappedPickInfo> Picks,
-    IReadOnlyList<WrappedAwardInfo> Awards);
+    IReadOnlyList<WrappedAwardInfo> Awards,
+    // Liga de esports (PandaScore): marcadores = mapas y jornadas con nombre de semana.
+    bool IsEsports = false);

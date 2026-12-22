@@ -179,7 +179,7 @@ public class NotificationsApplication : INotificationsApplication
             }
 
             var payload = new PushNotificationPayload(
-                Title: "⚽ ¡Notificaciones activadas!",
+                Title: "🔔 ¡Notificaciones activadas!",
                 Message: $"Todo listo en {targetQuiniela.Name}. Te avisaremos aquí sobre el inicio de jornadas, marcadores en vivo y la tabla de posiciones.",
                 Url: "/",
                 Data: new { type = "activation", sentAt = DateTime.UtcNow, quinielaId = quinielaId.Value }

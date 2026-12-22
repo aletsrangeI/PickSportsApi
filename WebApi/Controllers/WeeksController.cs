@@ -208,8 +208,8 @@ public class WeeksController : ControllerBase
                 var content = new NotificationContent(
                     NotificationCategories.WeekOpen,
                     $"WEEK_OPEN:w{week.Id}",
-                    $"🟢 ¡Jornada {week.WeekNumber} disponible!",
-                    $"La jornada {week.WeekNumber} ya está abierta para ingresar pronósticos.",
+                    $"🟢 ¡{week.DisplayName} {week.Agree("disponible", "disponibles")}!",
+                    $"{week.DisplayNameSentence} {week.Agree("ya está abierta", "ya están abiertos")} para ingresar pronósticos.",
                     $"/fixtures?weekId={week.Id}",
                     new { type = "week_published", weekId = week.Id, weekNumber = week.WeekNumber });
 
@@ -221,7 +221,7 @@ public class WeeksController : ControllerBase
         return Ok(new Response<string>
         {
             isSuccess = true,
-            Message = $"Jornada {week.WeekNumber} publicada exitosamente."
+            Message = $"{week.DisplayName} {week.Agree("publicada", "publicados")} exitosamente."
         });
     }
 }

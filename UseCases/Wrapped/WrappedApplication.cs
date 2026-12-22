@@ -310,6 +310,9 @@ public class WrappedApplication : IWrappedApplication
         var seasonMatches = ((await _unitOfWork.Matches.GetBySeasonIdAsync(season.Id)) ?? Enumerable.Empty<Match>()).ToList();
         var allAwards = ((await _unitOfWork.WeeklyAwards.GetAllAwardsForQuinielaAsync(quinielaId)) ?? Enumerable.Empty<WeeklyAward>()).ToList();
 
+        var league = _unitOfWork.Leagues == null ? null : await _unitOfWork.Leagues.GetAsync(season.LeagueId);
+        var isEsports = league?.UsesEspn == false;
+
         var seasonMatchIds = seasonMatches.Select(m => m.Id).ToHashSet();
         var seasonPicks = allPicks
             .Where(p => p.Match?.Week != null ? p.Match.Week.SeasonId == season.Id : seasonMatchIds.Contains(p.MatchId))
@@ -353,7 +356,8 @@ public class WrappedApplication : IWrappedApplication
                 match.AwayScore,
                 match.WinnerAbbr,
                 match.IsUpset,
-                derbyName));
+                derbyName,
+                week.DisplayName));
         }
 
         var knownMatchIds = matchInfos.Select(m => m.MatchId).ToHashSet();
@@ -376,7 +380,7 @@ public class WrappedApplication : IWrappedApplication
             .ToList();
 
         return new SeasonData(season, memberInfos, matchInfos, pickInfos, awardInfos,
-            pickInfos.Select(p => p.MemberId).ToHashSet());
+            pickInfos.Select(p => p.MemberId).ToHashSet(), isEsports);
     }
 
     private sealed record SeasonData(
@@ -385,10 +389,11 @@ public class WrappedApplication : IWrappedApplication
         List<WrappedMatchInfo> Matches,
         List<WrappedPickInfo> Picks,
         List<WrappedAwardInfo> Awards,
-        HashSet<int> MembersWithPicks)
+        HashSet<int> MembersWithPicks,
+        bool IsEsports = false)
     {
         public WrappedEngineInput BuildInput(int targetMemberId) =>
-            new(Season.Id, Season.Name, targetMemberId, Members, Matches, Picks, Awards);
+            new(Season.Id, Season.Name, targetMemberId, Members, Matches, Picks, Awards, IsEsports);
     }
 }
 

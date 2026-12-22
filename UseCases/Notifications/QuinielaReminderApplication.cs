@@ -189,7 +189,7 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
     private sealed record WeekOpeningCandidate(Quiniela Quiniela, Week Week);
 
     /// <summary>Candidato de cartelera: una (jornada, quiniela) con partidos hoy y aún sin cartelera.</summary>
-    private sealed record RoundupCandidate(Quiniela Quiniela, Week Week, List<Match> MatchesToday);
+    private sealed record RoundupCandidate(Quiniela Quiniela, Week Week, List<Match> MatchesToday, bool IsEsports = false);
 
     /// <summary>
     /// REGLA 1 (parte 1): acumula las aperturas de jornada pendientes por (jornada, quiniela),
@@ -239,7 +239,7 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
             var week = weekGroup.First().Week;
             var quinielas = weekGroup.Select(c => c.Quiniela).DistinctBy(q => q.Id).ToList();
 
-            var title = $"📋 ¡{week.DisplayName} disponible!";
+            var title = $"📋 ¡{week.DisplayName} {week.Agree("disponible", "disponibles")}!";
 
             // SPEC-030: UN solo broadcast por jornada; el token {quinielas} lo resuelve el dispatcher por usuario.
             var summary = await _dispatcher.DispatchBroadcastAsync(new NotificationBroadcast(
@@ -515,7 +515,7 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
 
             if (alreadySentToday) continue;
 
-            candidates.Add(new RoundupCandidate(quiniela, week, matchesToday));
+            candidates.Add(new RoundupCandidate(quiniela, week, matchesToday, await IsEsportsQuinielaAsync(quiniela)));
         }
     }
 
@@ -540,14 +540,6 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
         }
 
         var localNow = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, tz);
-        var title = localNow.DayOfWeek switch
-        {
-            DayOfWeek.Friday => "🍻 ¡Viernes botanero!",
-            DayOfWeek.Saturday => "⚡ ¡Sábado de fútbol!",
-            DayOfWeek.Sunday => "🔥 ¡Domingo de fútbol!",
-            DayOfWeek.Monday => "⚽ ¡Lunes de partido!",
-            _ => "💥 ¡Fútbol entre semana!"
-        };
 
         // Un broadcast por jornada: cada grupo lleva solo sus partidos y solo sus quinielas.
         var dispatched = 0;
@@ -555,6 +547,14 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
         {
             var weekId = weekGroup.Key;
             var groupCandidates = weekGroup.ToList();
+
+            // Título según las ligas del aviso: esports solo si TODAS son esports; si se mezclan, genérico.
+            var allEsports = groupCandidates.All(c => c.IsEsports);
+            var title = allEsports
+                ? BuildEsportsRoundupTitle(localNow.DayOfWeek)
+                : groupCandidates.Any(c => c.IsEsports)
+                    ? "⚡ ¡Hoy hay partidos!"
+                    : BuildFootballRoundupTitle(localNow.DayOfWeek);
 
             // Partidos de esta jornada, sin repetidos (dos quinielas de la misma liga comparten jornada), por hora.
             var matchById = new Dictionary<int, Match>();
@@ -618,6 +618,32 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
         return dispatched;
     }
 
+    private static string BuildFootballRoundupTitle(DayOfWeek day) => day switch
+    {
+        DayOfWeek.Friday => "🍻 ¡Viernes botanero!",
+        DayOfWeek.Saturday => "⚡ ¡Sábado de fútbol!",
+        DayOfWeek.Sunday => "🔥 ¡Domingo de fútbol!",
+        DayOfWeek.Monday => "⚽ ¡Lunes de partido!",
+        _ => "💥 ¡Fútbol entre semana!"
+    };
+
+    private static string BuildEsportsRoundupTitle(DayOfWeek day) => day switch
+    {
+        DayOfWeek.Friday => "🍻 ¡Viernes botanero!",
+        DayOfWeek.Saturday => "⚡ ¡Sábado de LoL!",
+        DayOfWeek.Sunday => "🔥 ¡Domingo de LoL!",
+        DayOfWeek.Monday => "🎮 ¡Lunes de series!",
+        _ => "💥 ¡LoL entre semana!"
+    };
+
+    /// <summary>Indica si la liga de la quiniela es de esports (PandaScore: sin ESPN).</summary>
+    private async Task<bool> IsEsportsQuinielaAsync(Quiniela quiniela)
+    {
+        if (!quiniela.LeagueId.HasValue) return false;
+        var league = await _unitOfWork.Leagues.GetAsync(quiniela.LeagueId.Value);
+        return league?.UsesEspn == false;
+    }
+
     /// <summary>
     /// Frase de la cartelera: "Hoy juega A vs B (HH:mm)", "Hoy juegan A y B" o "Hoy juegan A, B y N más".
     /// Los nombres son los reales de los equipos (con abreviatura como respaldo).
@@ -656,6 +682,7 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
         var sentCount = 0;
         // Solo aplica a semanas PUBLISHED
         var publishedWeeks = weeks.Where(w => w.Status == "PUBLISHED").OrderBy(w => w.WeekNumber).ToList();
+        var isEsports = await IsEsportsQuinielaAsync(quiniela);
 
         foreach (var week in publishedWeeks)
         {
@@ -701,13 +728,15 @@ public class QuinielaReminderApplication : IQuinielaReminderApplication
                     var missingCount = matches.Count - userPicks;
                     var missingDesc = userPicks == 0 ? "todos tus pronósticos" : $"{missingCount} pronóstico(s)";
 
-                    title = "🚨 ¡1 hora para el silbatazo!";
+                    title = isEsports ? "🚨 ¡1 hora para que arranque!" : "🚨 ¡1 hora para el silbatazo!";
                     message = $"Arranca {home} vs {away}. Tienes {missingDesc} sin responder en {quiniela.Name}. ¡Asegúralos antes de que se autollenen al azar!";
                 }
                 else
                 {
-                    title = "🍿 ¡1 hora para el silbatazo!";
-                    message = $"Arranca {home} vs {away}. ¡Tus pronósticos están listos en {quiniela.Name}! Ponte cómodo y sigue el partido en vivo. ⚽";
+                    title = isEsports ? "🍿 ¡1 hora para que arranque!" : "🍿 ¡1 hora para el silbatazo!";
+                    message = isEsports
+                        ? $"Arranca {home} vs {away}. ¡Tus pronósticos están listos en {quiniela.Name}! Ponte cómodo y sigue las series en vivo. 🎮"
+                        : $"Arranca {home} vs {away}. ¡Tus pronósticos están listos en {quiniela.Name}! Ponte cómodo y sigue el partido en vivo. ⚽";
                 }
 
                 var content = new NotificationContent(

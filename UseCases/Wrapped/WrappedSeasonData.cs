@@ -147,6 +147,24 @@ internal sealed class WrappedSeasonData
 
     public int TotalGoals(WrappedMatchInfo match) => match.HomeScore + match.AwayScore;
 
+    /// <summary>True si la liga es de esports: marcadores en mapas y jornadas con nombre de semana.</summary>
+    public bool IsEsports => Input.IsEsports;
+
+    /// <summary>Unidad del marcador: "goles" en fútbol, "mapas" en esports.</summary>
+    public string Unit => IsEsports ? "mapas" : "goles";
+
+    /// <summary>Etiqueta de la jornada del partido: "Jornada 7" en fútbol, nombre de la semana en esports.</summary>
+    public string WeekLabel(WrappedMatchInfo match) =>
+        IsEsports && !string.IsNullOrWhiteSpace(match.WeekName) ? match.WeekName! : $"Jornada {match.WeekNumber}";
+
+    /// <summary>Etiqueta de una jornada por su número interno (fútbol: "Jornada N"; esports: nombre de la semana).</summary>
+    public string WeekLabelByNumber(int weekNumber)
+    {
+        var match = MatchesById.Values.FirstOrDefault(m => m.WeekNumber == weekNumber);
+        if (match is not null) return WeekLabel(match);
+        return IsEsports ? $"Semana {weekNumber}" : $"Jornada {weekNumber}";
+    }
+
     public bool IsDrawPick(WrappedPickInfo pick) => Normalize(pick.PickAbbr) == DrawAbbr;
 
     public int VotesInMatch(int matchId) =>

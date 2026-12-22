@@ -229,7 +229,7 @@ public class LiguillaApplication : ILiguillaApplication
         var firstRoundNodes = GetFirstRoundNodes(strategy, nodes);
         if (IsPicksLocked(GetLockDeadline(firstRoundNodes), firstRoundNodes))
         {
-            throw new InvalidOperationException("El tiempo límite para registrar pronósticos de Liguilla ha expirado.");
+            throw new InvalidOperationException("El tiempo límite para registrar pronósticos de Pick'em ha expirado.");
         }
 
         // 2. Validar coherencia lógica del árbol (la regla es de la estrategia)
