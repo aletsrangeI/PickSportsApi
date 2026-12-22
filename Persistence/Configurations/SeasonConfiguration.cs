@@ -13,6 +13,7 @@ public class SeasonConfiguration : IEntityTypeConfiguration<Season>
         builder.Property(s => s.Name).HasMaxLength(100).IsRequired();
         builder.Property(s => s.StartDate).IsRequired(false);
         builder.Property(s => s.EndDate).IsRequired(false);
+        builder.Property(s => s.FinishedSilently).HasDefaultValue(false);
 
         builder.HasIndex(s => new { s.LeagueId, s.Year, s.SeasonType }).IsUnique();
 

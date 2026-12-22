@@ -12,6 +12,8 @@ public class Season : BaseAuditableEntity
     /// <summary>SPEC-014: el administrador marca la temporada como finalizada para habilitar el Wrapped.</summary>
     public bool IsFinished { get; set; }
     public DateTime? FinishedAtUtc { get; set; }
+    /// <summary>SPEC-033: se finalizó sin push, aviso en el Boletín ni banner del Wrapped.</summary>
+    public bool FinishedSilently { get; set; }
     /// <summary>Fecha de inicio de la temporada (primer partido). Requerida para fallback L2.</summary>
     public DateTime? StartDate { get; set; }
     /// <summary>Fecha de fin de la temporada (último partido). Requerida para fallback L2.</summary>

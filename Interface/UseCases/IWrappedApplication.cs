@@ -15,5 +15,5 @@ public interface IWrappedApplication
     Task<Response<WrappedAvailabilityDto>> GetAvailabilityAsync(int quinielaId, int userId);
 
     /// <summary>Marca/desmarca la temporada como finalizada. Solo usuario con Role == "ADMIN".</summary>
-    Task<Response<bool>> SetSeasonFinishedAsync(int seasonId, bool isFinished, int requestingUserId);
+    Task<Response<bool>> SetSeasonFinishedAsync(int seasonId, bool isFinished, int requestingUserId, bool silent = false);
 }

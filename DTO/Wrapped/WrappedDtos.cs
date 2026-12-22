@@ -78,4 +78,6 @@ public class WrappedGenerationResultDto
 public class SetSeasonFinishedDto
 {
     public bool IsFinished { get; set; }
+    /// <summary>SPEC-033: finaliza sin push, aviso en el Boletín ni banner del Wrapped.</summary>
+    public bool Silent { get; set; }
 }

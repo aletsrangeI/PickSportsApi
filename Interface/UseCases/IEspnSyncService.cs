@@ -22,5 +22,7 @@ public record SyncResult(
     int TeamsUpserted,
     /// <summary>"L1_CALENDAR" | "L2_SCOREBOARD" | "L3_CONFIG" | "MANUAL" | "ERROR"</summary>
     string FallbackLevel,
-    string? ErrorMessage
+    string? ErrorMessage,
+    /// <summary>SPEC-033: true si alguna jornada de Liga MX no quedó completa (todos los equipos una vez).</summary>
+    bool IrregularCalendar = false
 );

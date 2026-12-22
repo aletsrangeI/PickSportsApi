@@ -200,7 +200,7 @@ public class WrappedApplication : IWrappedApplication
         return response;
     }
 
-    public async Task<Response<bool>> SetSeasonFinishedAsync(int seasonId, bool isFinished, int requestingUserId)
+    public async Task<Response<bool>> SetSeasonFinishedAsync(int seasonId, bool isFinished, int requestingUserId, bool silent = false)
     {
         var response = new Response<bool>();
 
