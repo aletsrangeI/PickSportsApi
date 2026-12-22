@@ -1,4 +1,4 @@
-using Common;
+﻿using Common;
 using Domain.Entities;
 using Interface.Persistence;
 using Interface.UseCases;
@@ -90,12 +90,14 @@ public class EspnSyncService : IEspnSyncService
             l1Weeks.Count, minExpected, l1Error ?? "sin semanas suficientes en calendar");
 
         // ── L2: Scoreboard date-range scan ────────────────────────────────────
-        var (l2Weeks, l2Error) = await TryScoreboardDateRangeAsync(season, league, ct);
+        var (l2Weeks, l2Error, l2Irregular) = await TryScoreboardDateRangeAsync(season, league, ct);
 
         if (l2Weeks.Count > 0)
         {
             _logger.LogInformation("[ESPN L2] Scoreboard exitoso: {0} semanas encontradas. Fallback L2 activo.", l2Weeks.Count);
-            return await UpsertWeeksAndSyncMatchesAsync(season, league, l2Weeks, "L2_SCOREBOARD", ct);
+            var l2Result = await UpsertWeeksAndSyncMatchesAsync(season, league, l2Weeks, "L2_SCOREBOARD", ct);
+            // SPEC-033 R-8: el calendario se carga igual, pero el administrador debe enterarse.
+            return l2Irregular ? l2Result with { IrregularCalendar = true } : l2Result;
         }
 
         _logger.LogWarning("[ESPN L2] Fallido también. {0}. Activando L3 (Config)...", l2Error ?? "sin datos");
@@ -130,6 +132,10 @@ public class EspnSyncService : IEspnSyncService
 
         var (sport, leagueCode) = ResolveEspnPath(league);
         var games = await FetchGamesForWeekAsync(week, sport, leagueCode, ct);
+
+        // SPEC-033 (R-7): la liguilla de Liga MX no entra a ninguna jornada regular.
+        if (BroadcastChannelCatalog.IsLigaMx(league) && week.WeekNumber <= league.WeeksCount)
+            games = games.Where(g => !IsKnockoutPhase(g.SeasonSlug)).ToList();
 
         if (games.Count == 0)
         {
@@ -219,7 +225,7 @@ public class EspnSyncService : IEspnSyncService
         }
     }
 
-    private async Task<(List<ParsedWeek> weeks, string? error)> TryScoreboardDateRangeAsync(
+    private async Task<(List<ParsedWeek> weeks, string? error, bool irregular)> TryScoreboardDateRangeAsync(
         Season season, League league, CancellationToken ct)
     {
         try
@@ -231,8 +237,8 @@ public class EspnSyncService : IEspnSyncService
             // (ESPN responde 400 a rangos "yyyyMMdd-yyyyMMdd", por eso se piden los años y se filtra en memoria.)
             var years = new List<int> { season.Year };
             (DateTime start, DateTime end)? window = null;
-            var seasonNameForWindow = season.Name.ToLowerInvariant();
-            var usesWindow = (sport == "soccer" && !seasonNameForWindow.Contains("clausura") && !seasonNameForWindow.Contains("apertura"))
+            var tournament = ResolveTournament(season, league);
+            var usesWindow = (sport == "soccer" && tournament == null)
                           || sport == "hockey";
             if (usesWindow)
             {
@@ -291,19 +297,31 @@ public class EspnSyncService : IEspnSyncService
             }
 
             if (games.Count == 0)
-                return (new List<ParsedWeek>(), lastHttp >= 400 || lastHttp == 0 ? $"HTTP {lastHttp}" : "Scoreboard vacío para el rango de fechas");
+                return (new List<ParsedWeek>(), lastHttp >= 400 || lastHttp == 0 ? $"HTTP {lastHttp}" : "Scoreboard vacío para el rango de fechas", false);
 
-            // Filtrar por torneo si el nombre de la temporada lo indica (e.g. "Clausura" o "Apertura")
-            var seasonNameLower = season.Name.ToLowerInvariant();
-            if (seasonNameLower.Contains("clausura"))
+            // Filtrar por torneo (Clausura o Apertura)
+            if (tournament == "clausura")
             {
                 var filtered = games.Where(g => g.SeasonSlug == "torneo-clausura" || (g.DateUtc.Year == season.Year && g.DateUtc.Month < 7)).ToList();
                 if (filtered.Count > 0) games = filtered;
             }
-            else if (seasonNameLower.Contains("apertura"))
+            else if (tournament == "apertura")
             {
                 var filtered = games.Where(g => g.SeasonSlug == "torneo-apertura" || (g.DateUtc.Year == season.Year && g.DateUtc.Month >= 7)).ToList();
                 if (filtered.Count > 0) games = filtered;
+            }
+
+            // SPEC-033 (R-7): en torneos de Liga MX, la liguilla (cuartos, semifinal, final) no es jornada.
+            var isTournamentSeason = tournament != null;
+            if (isTournamentSeason)
+                games = games.Where(g => !IsKnockoutPhase(g.SeasonSlug)).ToList();
+
+            // SPEC-033 (R-5, R-8): jornadas de Liga MX por ID conocido, jornada guardada o primera jornada libre.
+            var irregular = false;
+            if (isTournamentSeason && BroadcastChannelCatalog.IsLigaMx(league))
+            {
+                var knownWeeks = await BuildKnownLigaMxWeeksAsync(season, league);
+                irregular = !EspnScoreboardParser.AssignLigaMxJornadas(games, knownWeeks);
             }
 
             var grouped = _parser.GroupByWeek(games);
@@ -319,12 +337,44 @@ public class EspnSyncService : IEspnSyncService
                 })
                 .ToList();
 
-            return (weeks, null);
+            return (weeks, null, irregular);
         }
         catch (Exception ex)
         {
-            return (new List<ParsedWeek>(), ex.Message);
+            return (new List<ParsedWeek>(), ex.Message, false);
         }
+    }
+
+    /// <summary>
+    /// SPEC-033: "clausura" | "apertura" | null. Manda el nombre de la temporada; como el nombre se puede editar
+    /// al crearla, en Liga MX se usa SeasonType (1 = Clausura, 2 = Apertura) si el nombre no lo dice.
+    /// </summary>
+    private static string? ResolveTournament(Season season, League league)
+    {
+        var name = season.Name.ToLowerInvariant();
+        if (name.Contains("clausura")) return "clausura";
+        if (name.Contains("apertura")) return "apertura";
+        if (!BroadcastChannelCatalog.IsLigaMx(league)) return null;
+        return season.SeasonType switch { 1 => "clausura", 2 => "apertura", _ => null };
+    }
+
+    /// <summary>
+    /// SPEC-033 (R-6): ID de partido ESPN → número de jornada, para los partidos ya guardados de la temporada.
+    /// Solo cuenta jornadas 1..WeeksCount de la liga.
+    /// </summary>
+    private async Task<Dictionary<string, int>> BuildKnownLigaMxWeeksAsync(Season season, League league)
+    {
+        var weeks = (await _unitOfWork.Weeks.GetBySeasonIdAsync(season.Id)) ?? Enumerable.Empty<Week>();
+        var weekNumberById = weeks
+            .Where(w => w.WeekNumber <= league.WeeksCount)
+            .GroupBy(w => w.Id)
+            .ToDictionary(g => g.Key, g => g.First().WeekNumber);
+
+        var matches = (await _unitOfWork.Matches.GetBySeasonIdAsync(season.Id)) ?? Enumerable.Empty<Match>();
+        return matches
+            .Where(m => !string.IsNullOrEmpty(m.EspnGameId) && weekNumberById.ContainsKey(m.WeekId))
+            .GroupBy(m => m.EspnGameId)
+            .ToDictionary(g => g.Key, g => weekNumberById[g.First().WeekId]);
     }
 
     /// <summary>True si el slug de fase de ESPN (season.slug) es de pretemporada ("preseason", "pre-season").</summary>
@@ -634,7 +684,17 @@ public class EspnSyncService : IEspnSyncService
             }
             else
             {
-                existing.WeekId          = week.Id;
+                // SPEC-033 (R-6): un partido de Liga MX ya guardado en otra jornada de la temporada conserva
+                // esa jornada aunque ESPN lo reprograme; el resto de sus datos sí se actualiza.
+                var keepWeek = false;
+                if (isLigaMx && existing.WeekId != week.Id && game.EspnWeekNumber != week.WeekNumber)
+                {
+                    var currentWeek = await _unitOfWork.Weeks.GetAsync(existing.WeekId);
+                    keepWeek = currentWeek != null && currentWeek.SeasonId == week.SeasonId;
+                }
+                if (!keepWeek)
+                    existing.WeekId = week.Id;
+
                 existing.DateUtc         = game.DateUtc;
                 existing.StatusState     = game.StatusState;
                 existing.StatusDesc      = game.StatusDesc;

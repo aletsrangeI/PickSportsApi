@@ -192,6 +192,60 @@ public class ChampionHooksTests
     }
 
     [Fact]
+    public async Task SetSeasonFinished_Silencioso_NoAnunciaCampeonDeNingunaQuiniela()
+    {
+        // Arrange: las dos quinielas de la temporada si se anunciarian sin silencio.
+        var (uow, season, quinielas, champion) = BuildWrapped();
+        var sut = new WrappedApplication(uow.Object, new SeasonWrappedEngine(), new LeagueDerbyDetector(), champion.Object);
+
+        // Act
+        var result = await sut.SetSeasonFinishedAsync(SeasonId, true, AdminUserId, silent: true);
+
+        // Assert
+        result.isSuccess.Should().BeTrue();
+        season.IsFinished.Should().BeTrue();
+        season.FinishedSilently.Should().BeTrue();
+        champion.Verify(c => c.AnnounceQuinielaChampionAsync(quinielas[0].Id, SeasonId), Times.Never);
+        champion.Verify(c => c.AnnounceQuinielaChampionAsync(quinielas[1].Id, SeasonId), Times.Never);
+    }
+
+    [Fact]
+    public async Task SetSeasonFinished_SinSilencio_AnunciaYNoMarcaSilencio()
+    {
+        // Arrange
+        var (uow, season, quinielas, champion) = BuildWrapped();
+        var sut = new WrappedApplication(uow.Object, new SeasonWrappedEngine(), new LeagueDerbyDetector(), champion.Object);
+
+        // Act
+        var result = await sut.SetSeasonFinishedAsync(SeasonId, true, AdminUserId, silent: false);
+
+        // Assert
+        result.isSuccess.Should().BeTrue();
+        season.FinishedSilently.Should().BeFalse();
+        champion.Verify(c => c.AnnounceQuinielaChampionAsync(quinielas[0].Id, SeasonId), Times.Once);
+        champion.Verify(c => c.AnnounceQuinielaChampionAsync(quinielas[1].Id, SeasonId), Times.Once);
+    }
+
+    [Fact]
+    public async Task SetSeasonFinished_ReabrirYFinalizarSinSilencio_Anuncia()
+    {
+        // Arrange: temporada cerrada en silencio.
+        var (uow, season, quinielas, champion) = BuildWrapped(isFinished: true);
+        season.FinishedSilently = true;
+        var sut = new WrappedApplication(uow.Object, new SeasonWrappedEngine(), new LeagueDerbyDetector(), champion.Object);
+
+        // Act
+        await sut.SetSeasonFinishedAsync(SeasonId, false, AdminUserId);
+        var finished = await sut.SetSeasonFinishedAsync(SeasonId, true, AdminUserId, silent: false);
+
+        // Assert
+        finished.isSuccess.Should().BeTrue();
+        season.FinishedSilently.Should().BeFalse();
+        champion.Verify(c => c.AnnounceQuinielaChampionAsync(quinielas[0].Id, SeasonId), Times.Once);
+        champion.Verify(c => c.AnnounceQuinielaChampionAsync(quinielas[1].Id, SeasonId), Times.Once);
+    }
+
+    [Fact]
     public async Task SetSeasonFinished_AlReabrir_NoAnunciaCampeon()
     {
         // Arrange

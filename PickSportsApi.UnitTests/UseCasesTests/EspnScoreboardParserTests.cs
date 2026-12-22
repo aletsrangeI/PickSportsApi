@@ -1,3 +1,4 @@
+using System.Text.Json;
 using UseCases.Espn;
 
 namespace PickSportsApi.UnitTests.UseCasesTests;
@@ -287,5 +288,127 @@ public class EspnScoreboardParserTests
     {
         var jornada = EspnScoreboardParser.ResolveLigaMxJornada(espnGameId);
         Assert.Equal(expectedJornada, jornada);
+    }
+
+    // ─── SPEC-033: jornadas de Liga MX sin ID conocido (R-5, R-6, R-8) ────────
+
+    private static List<ParsedGame> LoadClausura2027Games()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "Espn", "clausura-2027.json");
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        return doc.RootElement.EnumerateArray().Select(e => new ParsedGame
+        {
+            EspnGameId = e.GetProperty("id").GetString()!,
+            DateUtc    = e.GetProperty("date").GetDateTime(),
+            SeasonSlug = e.GetProperty("slug").GetString(),
+            HomeTeam   = Team(e.GetProperty("home").GetString()!),
+            AwayTeam   = Team(e.GetProperty("away").GetString()!)
+        }).ToList();
+    }
+
+    private static ParsedTeam Team(string abbreviation) => new()
+    {
+        EspnTeamId   = abbreviation,
+        Name         = abbreviation,
+        Abbreviation = abbreviation,
+        DisplayName  = abbreviation
+    };
+
+    private static ParsedGame Game(string id, string isoDate, string home, string away) => new()
+    {
+        EspnGameId = id,
+        DateUtc    = DateTime.Parse(isoDate, System.Globalization.CultureInfo.InvariantCulture,
+                         System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal),
+        SeasonSlug = "torneo-clausura",
+        HomeTeam   = Team(home),
+        AwayTeam   = Team(away)
+    };
+
+    [Fact]
+    public void AssignLigaMxJornadas_ClausuraCalendar_IsRegularWith17JornadasOf9Games()
+    {
+        // Arrange
+        var games = LoadClausura2027Games();
+        var firstNineByDate = games
+            .OrderBy(g => g.DateUtc).ThenBy(g => g.EspnGameId, StringComparer.Ordinal)
+            .Take(9).Select(g => g.EspnGameId).ToList();
+
+        // Act
+        var regular = EspnScoreboardParser.AssignLigaMxJornadas(games, new Dictionary<string, int>());
+
+        // Assert
+        Assert.True(regular);
+        var byWeek = games.GroupBy(g => g.EspnWeekNumber).ToDictionary(g => g.Key, g => g.ToList());
+        Assert.Equal(Enumerable.Range(1, 17), byWeek.Keys.OrderBy(k => k));
+        foreach (var week in byWeek.Values)
+        {
+            Assert.Equal(9, week.Count);
+            Assert.Equal(18, week.SelectMany(g => new[] { g.HomeTeam.EspnTeamId, g.AwayTeam.EspnTeamId }).Distinct().Count());
+        }
+        Assert.Equal(firstNineByDate.OrderBy(id => id), byWeek[1].Select(g => g.EspnGameId).OrderBy(id => id));
+    }
+
+    [Fact]
+    public void AssignLigaMxJornadas_RescheduledGameWithCompleteKnownWeeks_KeepsJornadaAndOthersUnchanged()
+    {
+        // Arrange: calendario base y jornadas ya guardadas de cada partido.
+        var baseline = LoadClausura2027Games();
+        EspnScoreboardParser.AssignLigaMxJornadas(baseline, new Dictionary<string, int>());
+        var expected = baseline.ToDictionary(g => g.EspnGameId, g => g.EspnWeekNumber);
+        var known = new Dictionary<string, int>(expected);
+
+        var games = LoadClausura2027Games();
+        var moved = games.First(g => expected[g.EspnGameId] == 5);
+        moved.DateUtc = games.First(g => expected[g.EspnGameId] == 9).DateUtc.AddDays(3);
+
+        // Act
+        var regular = EspnScoreboardParser.AssignLigaMxJornadas(games, known);
+
+        // Assert
+        Assert.True(regular);
+        Assert.Equal(5, moved.EspnWeekNumber);
+        foreach (var g in games)
+            Assert.Equal(expected[g.EspnGameId], g.EspnWeekNumber);
+    }
+
+    [Fact]
+    public void AssignLigaMxJornadas_CalendarMissingAGame_ReturnsFalse()
+    {
+        // Arrange: sin un partido faltan slots de equipos; el calendario no puede quedar completo.
+        var games = LoadClausura2027Games();
+        games.RemoveAt(40);
+
+        // Act
+        var regular = EspnScoreboardParser.AssignLigaMxJornadas(games, new Dictionary<string, int>());
+
+        // Assert
+        Assert.False(regular);
+    }
+
+    [Fact]
+    public void AssignLigaMxJornadas_EmptyList_ReturnsTrue()
+    {
+        var regular = EspnScoreboardParser.AssignLigaMxJornadas(new List<ParsedGame>(), new Dictionary<string, int>());
+
+        Assert.True(regular);
+    }
+
+    [Fact]
+    public void AssignLigaMxJornadas_IdsFrom2026_OverrideKnownWeeks()
+    {
+        // Arrange: el ID de Clausura 2026 (jornada 1) y el de Apertura 2026 (jornada 16) mandan sobre knownWeeks.
+        var games = new List<ParsedGame>
+        {
+            Game("401840815", "2026-01-05T12:00Z", "AAA", "BBB"),
+            Game("401876902", "2026-07-10T12:00Z", "CCC", "DDD")
+        };
+        var known = new Dictionary<string, int> { ["401840815"] = 7, ["401876902"] = 3 };
+
+        // Act
+        EspnScoreboardParser.AssignLigaMxJornadas(games, known);
+
+        // Assert
+        Assert.Equal(1, games[0].EspnWeekNumber);
+        Assert.Equal(16, games[1].EspnWeekNumber);
     }
 }

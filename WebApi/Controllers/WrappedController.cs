@@ -67,7 +67,7 @@ public class WrappedController : ControllerBase
         var userId = GetCurrentUserId();
         if (userId <= 0) return Unauthorized();
 
-        var response = await _wrappedApplication.SetSeasonFinishedAsync(seasonId, dto.IsFinished, userId);
+        var response = await _wrappedApplication.SetSeasonFinishedAsync(seasonId, dto.IsFinished, userId, dto.Silent);
         if (!response.isSuccess) return BadRequest(response);
         return Ok(response);
     }

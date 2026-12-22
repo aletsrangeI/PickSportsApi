@@ -19,19 +19,22 @@ public class QuinielaApplication : IQuinielaApplication
     private readonly CreateQuinielaDtoValidator _createValidator;
     private readonly JoinQuinielaDtoValidator _joinValidator;
     private readonly ISeasonProvisioner? _seasonProvisioner;
+    private readonly IDuelApplication? _duelApplication;
 
     public QuinielaApplication(
         IUnitOfWork unitOfWork,
         IAppMapper mapper,
         CreateQuinielaDtoValidator createValidator,
         JoinQuinielaDtoValidator joinValidator,
-        ISeasonProvisioner? seasonProvisioner = null)
+        ISeasonProvisioner? seasonProvisioner = null,
+        IDuelApplication? duelApplication = null)
     {
         _unitOfWork = unitOfWork;
         _mapper = mapper;
         _createValidator = createValidator;
         _joinValidator = joinValidator;
         _seasonProvisioner = seasonProvisioner;
+        _duelApplication = duelApplication;
     }
 
     public async Task<Response<QuinielaResponseDto>> CreateAsync(int userId, CreateQuinielaDto request)
@@ -212,7 +215,7 @@ public class QuinielaApplication : IQuinielaApplication
             .Where(m => m.Active)
             .ToList();
 
-        var inviteCode = await GenerateUniqueInviteCodeAsync(league.Code);
+        var inviteCode = await GenerateUniqueInviteCodeAsync(league.Code, next.Year);
         var now = DateTime.UtcNow;
 
         var newQuiniela = new Quiniela
@@ -229,7 +232,8 @@ public class QuinielaApplication : IQuinielaApplication
             SecondPlacePct = quiniela.SecondPlacePct,
             ThirdPlacePct = quiniela.ThirdPlacePct,
             SeasonId = next.Id,
-            GamificationEnabled = quiniela.GamificationEnabled,
+            // SPEC-033 T-06: la nueva temporada elige la gamificación; null hereda la anterior. La anterior no cambia.
+            GamificationEnabled = request.GamificationEnabled ?? quiniela.GamificationEnabled,
             IsActive = true,
             Active = true,
             Created = now
@@ -296,6 +300,9 @@ public class QuinielaApplication : IQuinielaApplication
             return Fail("Error al crear la nueva temporada. La quiniela anterior no fue modificada.");
         }
 
+        // SPEC-033 R-12: el sorteo de duelos va después del commit. Si falla, la quiniela ya existe.
+        var duelsScheduled = await TryScheduleDuelsAsync(newQuiniela, userId);
+
         // Recargar con liga, deporte y dueño para que la respuesta salga completa (sportName, ownerName).
         var reloaded = await _unitOfWork.Quinielas.GetWithDetailsAsync(newQuiniela.Id);
         var dto = _mapper.Map<QuinielaResponseDto>(reloaded ?? newQuiniela);
@@ -304,9 +311,30 @@ public class QuinielaApplication : IQuinielaApplication
         dto.SeasonName ??= next.Name;
 
         response.isSuccess = true;
-        response.Message = "Nueva temporada creada exitosamente.";
+        response.Message = duelsScheduled
+            ? "Nueva temporada creada exitosamente."
+            : "Nueva temporada creada, pero no se pudieron sortear los duelos. Genéralos desde la pestaña Duelos.";
         response.Data = dto;
         return response;
+    }
+
+    /// <summary>
+    /// SPEC-033 R-12: sortea los duelos de la quiniela nueva si tiene gamificación.
+    /// Devuelve false si el sorteo no se pudo hacer; nunca lanza excepción.
+    /// </summary>
+    private async Task<bool> TryScheduleDuelsAsync(Quiniela newQuiniela, int userId)
+    {
+        if (!newQuiniela.GamificationEnabled || _duelApplication == null) return true;
+
+        try
+        {
+            var schedule = await _duelApplication.ScheduleAsync(newQuiniela.Id, userId);
+            return schedule?.isSuccess == true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     public async Task<Response<QuinielaResponseDto>> SetGamificationAsync(int quinielaId, int userId, bool enabled)
@@ -518,7 +546,7 @@ public class QuinielaApplication : IQuinielaApplication
         return response;
     }
 
-    private async Task<string> GenerateUniqueInviteCodeAsync(string leagueCode)
+    private async Task<string> GenerateUniqueInviteCodeAsync(string leagueCode, int? year = null)
     {
         var prefix = leagueCode.ToLower() switch
         {
@@ -529,7 +557,7 @@ public class QuinielaApplication : IQuinielaApplication
             _ => "PQ"
         };
 
-        var year = DateTime.UtcNow.Year;
+        var codeYear = year ?? DateTime.UtcNow.Year;
         const string chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
         while (true)
@@ -547,7 +575,7 @@ public class QuinielaApplication : IQuinielaApplication
             });
 
             // Formato: "MX-2026-X9" (longitud 10 caracteres <= 12)
-            var candidate = $"{prefix}-{year}-{suffix}";
+            var candidate = $"{prefix}-{codeYear}-{suffix}";
 
             var existing = await _unitOfWork.Quinielas.GetByInviteCodeAsync(candidate);
             if (existing == null)

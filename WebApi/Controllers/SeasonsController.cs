@@ -1,5 +1,7 @@
+using System.Security.Claims;
 using Common;
 using DTO.Espn;
+using DTO.Season;
 using Interface.Persistence;
 using Interface.UseCases;
 using Microsoft.AspNetCore.Authorization;
@@ -12,99 +14,35 @@ namespace WebApi.Controllers;
 [Route("api/[controller]")]
 public class SeasonsController : ControllerBase
 {
-    private readonly IUnitOfWork      _unitOfWork;
-    private readonly IEspnSyncService _espnSync;
+    private readonly IUnitOfWork _unitOfWork;
+    private readonly ISeasonAdminApplication _seasonAdmin;
 
-    public SeasonsController(IUnitOfWork unitOfWork, IEspnSyncService espnSync)
+    public SeasonsController(IUnitOfWork unitOfWork, ISeasonAdminApplication seasonAdmin)
     {
         _unitOfWork = unitOfWork;
-        _espnSync   = espnSync;
+        _seasonAdmin = seasonAdmin;
     }
 
-    /// <summary>GET /api/seasons — lista de temporadas activas con detección inteligente del torneo en curso y colchón de torneos terminados.</summary>
+    /// <summary>GET /api/seasons — temporadas activas (de una liga o de todas), con estado y jornadas reales.</summary>
     [HttpGet]
     public async Task<IActionResult> GetAll([FromQuery] int? leagueId = null)
     {
-        var seasons = await _unitOfWork.Seasons.GetAllAsync();
-        var leagues = (await _unitOfWork.Leagues.GetAllAsync()).ToDictionary(l => l.Id);
+        var userId = GetCurrentUserId();
+        if (userId <= 0) return Unauthorized();
 
-        var now = DateTime.UtcNow;
-        var currentYear = now.Year;
-        var isSecondHalfOfYear = now.Month >= 7; // Julio a Diciembre = Apertura
+        var response = await _seasonAdmin.GetSeasonsAsync(leagueId);
+        return ToActionResult(response);
+    }
 
-        var filtered = seasons.Where(s => s.Active);
-        if (leagueId.HasValue)
-        {
-            filtered = filtered.Where(s => s.LeagueId == leagueId.Value);
-        }
+    /// <summary>GET /api/seasons/next?leagueId= — propuesta de la siguiente temporada de Liga MX. Solo ADMIN.</summary>
+    [HttpGet("next")]
+    public async Task<IActionResult> GetNext([FromQuery] int leagueId)
+    {
+        var userId = GetCurrentUserId();
+        if (userId <= 0) return Unauthorized();
 
-        var seasonsList = filtered.ToList();
-        var dtos = seasonsList
-            .Select(s =>
-            {
-                leagues.TryGetValue(s.LeagueId, out var league);
-                var isSplitTournament = league != null && (league.Code == "mex.1" || league.Country == "México");
-
-                bool isCurrent;
-                bool isFinished;
-
-                if (s.IsCurrent)
-                {
-                    isCurrent = true;
-                    isFinished = false;
-                }
-                else
-                {
-                    // Si alguna otra temporada de la liga tiene IsCurrent explícito en DB, esta no es actual
-                    bool hasExplicitCurrent = seasonsList.Any(x => x.LeagueId == s.LeagueId && x.IsCurrent);
-                    if (hasExplicitCurrent)
-                    {
-                        isCurrent = false;
-                        isFinished = s.Year < currentYear || (s.EndDate.HasValue && s.EndDate.Value < now);
-                    }
-                    else
-                    {
-                        // Fallback heurístico por calendario sólo si ninguna temporada tiene IsCurrent en DB
-                        if (isSplitTournament)
-                        {
-                            isCurrent = s.Year == currentYear &&
-                                (isSecondHalfOfYear
-                                    ? s.Name.Contains("Apertura", StringComparison.OrdinalIgnoreCase)
-                                    : s.Name.Contains("Clausura", StringComparison.OrdinalIgnoreCase));
-                            isFinished = !isCurrent && isSecondHalfOfYear && s.Name.Contains("Clausura", StringComparison.OrdinalIgnoreCase);
-                        }
-                        else
-                        {
-                            isFinished = s.Year < currentYear || (s.EndDate.HasValue && s.EndDate.Value < now);
-                            isCurrent = !isFinished;
-                        }
-                    }
-                }
-
-                return new SeasonSummaryDto
-                {
-                    Id         = s.Id,
-                    LeagueId   = s.LeagueId,
-                    Name       = s.Name,
-                    Year       = s.Year,
-                    IsCurrent  = isCurrent,
-                    IsFinished = isFinished,
-                    Status     = isFinished ? "FINISHED" : (s.StartDate.HasValue && s.StartDate.Value > now ? "UPCOMING" : "ACTIVE"),
-                    StartDate  = s.StartDate,
-                    EndDate    = s.EndDate,
-                    WeeksCount = 0
-                };
-            })
-            .OrderByDescending(s => s.Year)
-            .ThenByDescending(s => s.IsCurrent)
-            .ThenBy(s => s.IsFinished);
-
-        return Ok(new Response<IEnumerable<SeasonSummaryDto>>
-        {
-            isSuccess = true,
-            Message   = "Temporadas obtenidas.",
-            Data      = dtos
-        });
+        var response = await _seasonAdmin.GetNextSuggestionAsync(leagueId, userId);
+        return ToActionResult(response);
     }
 
     /// <summary>GET /api/seasons/{id}/weeks — jornadas de una temporada con conteo de partidos.</summary>
@@ -145,129 +83,46 @@ public class SeasonsController : ControllerBase
         });
     }
 
-    /// <summary>
-    /// POST /api/seasons/{id}/sync-full — sincroniza TODA la temporada con fallback L1→L2→L3.
-    /// Retorna SyncResult con FallbackLevel para que la UI informe al admin qué nivel se usó.
-    /// </summary>
-    [HttpPost("{id}/sync-full")]
+    /// <summary>POST /api/seasons — crea la temporada (sin marcarla vigente) y carga su calendario. Solo ADMIN.</summary>
+    [HttpPost]
+    public async Task<IActionResult> Create([FromBody] CreateSeasonDto request, CancellationToken ct)
+    {
+        var userId = GetCurrentUserId();
+        if (userId <= 0) return Unauthorized();
+
+        var response = await _seasonAdmin.CreateAsync(request, userId, ct);
+        return ToActionResult(response);
+    }
+
+    /// <summary>POST /api/seasons/{id}/sync-full — vuelve a sincronizar el calendario. ADMIN u OWNER/ADMIN de la liga.</summary>
+    [HttpPost("{id:int}/sync-full")]
     public async Task<IActionResult> SyncFull(int id, CancellationToken ct)
     {
-        var result = await _espnSync.SyncFullSeasonAsync(id, ct);
+        var userId = GetCurrentUserId();
+        if (userId <= 0) return Unauthorized();
 
-        if (!result.IsSuccess && result.FallbackLevel == "ERROR")
-            return BadRequest(new Response<SyncResult>
-            {
-                isSuccess = false,
-                Message   = result.ErrorMessage ?? "Error al sincronizar.",
-                Data      = result
-            });
-
-        var message = result.FallbackLevel switch
-        {
-            "L1_CALENDAR"  => $"Temporada sincronizada desde calendario ESPN. {result.WeeksSynced} jornadas, {result.MatchesUpserted} partidos.",
-            "L2_SCOREBOARD"=> $"Temporada sincronizada via scoreboard (fallback L2). {result.WeeksSynced} jornadas, {result.MatchesUpserted} partidos.",
-            "L3_CONFIG"    => $"Jornadas generadas por configuración (fallback L3). {result.WeeksSynced} semanas creadas sin partidos — sincroniza cada jornada manualmente.",
-            _              => $"Temporada sincronizada. Nivel: {result.FallbackLevel}."
-        };
-
-        return Ok(new Response<SyncResult>
-        {
-            isSuccess = true,
-            Message   = message,
-            Data      = result
-        });
+        var response = await _seasonAdmin.SyncAsync(id, userId, ct);
+        return ToActionResult(response);
     }
 
-    /// <summary>POST /api/seasons — crea una nueva temporada.</summary>
-    [HttpPost]
-    public async Task<IActionResult> Create([FromBody] CreateSeasonRequest request)
+    /// <summary>PUT /api/seasons/{id}/current — deja la temporada como única vigente de su liga. Solo ADMIN.</summary>
+    [HttpPut("{id:int}/current")]
+    public async Task<IActionResult> SetCurrent(int id)
     {
-        var season = new Domain.Entities.Season
-        {
-            LeagueId   = request.LeagueId,
-            Year       = request.Year,
-            SeasonType = request.SeasonType,
-            Name       = request.Name,
-            IsCurrent  = request.IsCurrent,
-            Active     = true,
-            Created    = DateTime.UtcNow
-        };
-        await _unitOfWork.Seasons.InsertAsync(season);
-        await _unitOfWork.Save();
+        var userId = GetCurrentUserId();
+        if (userId <= 0) return Unauthorized();
 
-        return Ok(new Response<SeasonSummaryDto>
-        {
-            isSuccess = true,
-            Message   = "Temporada creada con éxito.",
-            Data      = new SeasonSummaryDto
-            {
-                Id         = season.Id,
-                LeagueId   = season.LeagueId,
-                Name       = season.Name,
-                Year       = season.Year,
-                IsCurrent  = season.IsCurrent,
-                WeeksCount = 0
-            }
-        });
+        var response = await _seasonAdmin.SetCurrentAsync(id, userId);
+        return ToActionResult(response);
     }
 
-    /// <summary>POST /api/seasons/ensure-apertura — garantiza que Apertura 2026 exista y esté activa.</summary>
-    [HttpPost("ensure-apertura")]
-    public async Task<IActionResult> EnsureApertura()
+    private IActionResult ToActionResult<T>(Response<T> response)
+        => response.isSuccess ? Ok(response) : BadRequest(response);
+
+    private int GetCurrentUserId()
     {
-        var leagues = await _unitOfWork.Leagues.GetAllAsync();
-        var ligaMx = leagues.FirstOrDefault(l => l.Code == "mex.1");
-        if (ligaMx == null)
-            return BadRequest(new Response<string> { isSuccess = false, Message = "Liga MX no encontrada." });
-
-        var allSeasons = (await _unitOfWork.Seasons.GetAllAsync())
-            .Where(s => s.LeagueId == ligaMx.Id && s.Year == 2026)
-            .ToList();
-
-        var apertura = allSeasons.FirstOrDefault(s => s.Name.Contains("Apertura"));
-        if (apertura == null)
-        {
-            apertura = new Domain.Entities.Season
-            {
-                LeagueId   = ligaMx.Id,
-                Year       = 2026,
-                SeasonType = 2,
-                Name       = "Apertura 2026",
-                IsCurrent  = true,
-                Active     = true,
-                Created    = DateTime.UtcNow
-            };
-            await _unitOfWork.Seasons.InsertAsync(apertura);
-        }
-        else
-        {
-            apertura.IsCurrent = true;
-            await _unitOfWork.Seasons.UpdateAsync(apertura);
-        }
-
-        foreach (var s in allSeasons.Where(s => s.Id != apertura.Id))
-        {
-            s.IsCurrent = false;
-            await _unitOfWork.Seasons.UpdateAsync(s);
-        }
-
-        await _unitOfWork.Save();
-
-        return Ok(new Response<SeasonSummaryDto>
-        {
-            isSuccess = true,
-            Message   = "Temporada Apertura 2026 lista como activa.",
-            Data      = new SeasonSummaryDto
-            {
-                Id         = apertura.Id,
-                LeagueId   = apertura.LeagueId,
-                Name       = apertura.Name,
-                Year       = apertura.Year,
-                IsCurrent  = true,
-                WeeksCount = 0
-            }
-        });
+        var claim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                    ?? User.FindFirst(ClaimTypes.Name)?.Value;
+        return int.TryParse(claim, out var id) ? id : 0;
     }
 }
-
-public record CreateSeasonRequest(int LeagueId, int Year, int SeasonType, string Name, bool IsCurrent);

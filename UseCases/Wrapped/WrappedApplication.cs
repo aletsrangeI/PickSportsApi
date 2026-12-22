@@ -176,6 +176,7 @@ public class WrappedApplication : IWrappedApplication
         var seasons = (await _unitOfWork.Seasons.GetAllAsync() ?? Enumerable.Empty<Season>())
             .Where(s => s.LeagueId == quiniela.LeagueId.Value && s.IsFinished)
             .OrderByDescending(s => s.EndDate ?? s.Created)
+            .ThenByDescending(s => s.Id)
             .ToList();
         if (seasons.Count == 0) return response;
 
@@ -183,9 +184,13 @@ public class WrappedApplication : IWrappedApplication
             .Where(p => p.MemberId == membership.Id)
             .ToList();
 
+        // SPEC-033 R-10: la primera temporada finalizada con picks del usuario decide.
+        // Si esa se cerró en silencio, no hay banner aunque una anterior no lo esté.
         foreach (var season in seasons)
         {
-            if (picks.Any(p => PickSeasonId(p) == season.Id))
+            if (!picks.Any(p => PickSeasonId(p) == season.Id)) continue;
+
+            if (!season.FinishedSilently)
             {
                 response.Data = new WrappedAvailabilityDto
                 {
@@ -193,8 +198,8 @@ public class WrappedApplication : IWrappedApplication
                     SeasonId = season.Id,
                     SeasonName = season.Name
                 };
-                break;
             }
+            break;
         }
 
         return response;
@@ -213,12 +218,15 @@ public class WrappedApplication : IWrappedApplication
 
         season.IsFinished = isFinished;
         season.FinishedAtUtc = isFinished ? DateTime.UtcNow : null;
+        // SPEC-033 R-9/R-11: el silencio solo aplica al finalizar; reabrir lo borra.
+        season.FinishedSilently = isFinished && silent;
         await _unitOfWork.Seasons.UpdateAsync(season);
         await _unitOfWork.Save();
 
         // SPEC-024: al finalizar la temporada se corona y anuncia al campeon de cada quiniela de esa temporada.
+        // SPEC-033 R-9: en silencio no se anuncia a nadie.
         // Aislado por quiniela: un fallo aqui nunca bloquea el cierre.
-        if (isFinished && _championApplication != null)
+        if (isFinished && !silent && _championApplication != null)
         {
             try
             {

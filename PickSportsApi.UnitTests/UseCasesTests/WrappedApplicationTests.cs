@@ -447,6 +447,132 @@ public class WrappedApplicationTests
 
     #endregion
 
+    #region SPEC-033 cierre en silencio y banner
+
+    [Fact]
+    public async Task SetSeasonFinished_Silent_MarksSeasonFinishedSilently()
+    {
+        // Arrange
+        _season.IsFinished = false;
+
+        // Act
+        var result = await _sut.SetSeasonFinishedAsync(SeasonId, true, GlobalAdminUserId, silent: true);
+
+        // Assert
+        result.isSuccess.Should().BeTrue();
+        _season.IsFinished.Should().BeTrue();
+        _season.FinishedSilently.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task SetSeasonFinished_NotSilent_ClearsFinishedSilently()
+    {
+        // Arrange
+        _season.IsFinished = false;
+        _season.FinishedSilently = true;
+
+        // Act
+        var result = await _sut.SetSeasonFinishedAsync(SeasonId, true, GlobalAdminUserId, silent: false);
+
+        // Assert
+        result.isSuccess.Should().BeTrue();
+        _season.FinishedSilently.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task SetSeasonFinished_Reopen_ClearsFinishedSilently()
+    {
+        // Arrange
+        _season.IsFinished = true;
+        _season.FinishedSilently = true;
+
+        // Act
+        var result = await _sut.SetSeasonFinishedAsync(SeasonId, false, GlobalAdminUserId, silent: true);
+
+        // Assert
+        result.isSuccess.Should().BeTrue();
+        _season.IsFinished.Should().BeFalse();
+        _season.FinishedSilently.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Availability_WhenOnlyFinishedSeasonWithPicksIsSilent_ShouldNotBeAvailable()
+    {
+        // Arrange
+        _season.FinishedSilently = true;
+
+        // Act
+        var result = await _sut.GetAvailabilityAsync(QuinielaId, OwnerUserId);
+
+        // Assert
+        result.isSuccess.Should().BeTrue();
+        result.Data.IsAvailable.Should().BeFalse();
+        result.Data.SeasonId.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Availability_WhenLatestWithPicksIsSilentButOlderIsNot_ShouldNotShowOlderBanner()
+    {
+        // Arrange: la mas reciente (silenciosa) tiene picks del Owner; la Apertura anterior tambien, pero no es silenciosa.
+        var newer = new Season { Id = 51, LeagueId = LeagueId, Name = "Clausura 2027", IsFinished = true, FinishedSilently = true, EndDate = new DateTime(2027, 6, 1) };
+        AddPickInSeason(newer, 101);
+        _seasons.Setup(r => r.GetAllAsync()).ReturnsAsync(new List<Season> { _season, newer });
+
+        // Act
+        var result = await _sut.GetAvailabilityAsync(QuinielaId, OwnerUserId);
+
+        // Assert
+        result.isSuccess.Should().BeTrue();
+        result.Data.IsAvailable.Should().BeFalse();
+        result.Data.SeasonId.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Availability_WhenLatestSilentSeasonHasNoPicksOfUser_ShouldShowOlderSeason()
+    {
+        // Arrange: la mas reciente es silenciosa, pero solo tiene picks de Fernando (no del Owner).
+        var newer = new Season { Id = 51, LeagueId = LeagueId, Name = "Clausura 2027", IsFinished = true, FinishedSilently = true, EndDate = new DateTime(2027, 6, 1) };
+        AddPickInSeason(newer, 102);
+        _seasons.Setup(r => r.GetAllAsync()).ReturnsAsync(new List<Season> { _season, newer });
+
+        // Act
+        var result = await _sut.GetAvailabilityAsync(QuinielaId, OwnerUserId);
+
+        // Assert
+        result.Data.IsAvailable.Should().BeTrue();
+        result.Data.SeasonId.Should().Be(SeasonId);
+        result.Data.SeasonName.Should().Be("Apertura 2026");
+    }
+
+    [Fact]
+    public async Task Availability_WhenSameEndDate_ShouldPickHigherIdDeterministically()
+    {
+        // Arrange
+        var endDate = new DateTime(2027, 6, 1);
+        var a = new Season { Id = 60, LeagueId = LeagueId, Name = "Temporada A", IsFinished = true, EndDate = endDate };
+        var b = new Season { Id = 61, LeagueId = LeagueId, Name = "Temporada B", IsFinished = true, EndDate = endDate };
+        AddPickInSeason(a, 101);
+        AddPickInSeason(b, 101);
+        _seasons.Setup(r => r.GetAllAsync()).ReturnsAsync(new List<Season> { a, b });
+
+        // Act
+        var result = await _sut.GetAvailabilityAsync(QuinielaId, OwnerUserId);
+
+        // Assert
+        result.Data.IsAvailable.Should().BeTrue();
+        result.Data.SeasonId.Should().Be(61);
+    }
+
+    /// <summary>Agrega un pick ganado de <paramref name="memberId"/> en un partido de la temporada indicada.</summary>
+    private void AddPickInSeason(Season season, int memberId)
+    {
+        var week = new Week { Id = 500 + season.Id, SeasonId = season.Id, WeekNumber = 1, FirstGameUtc = new DateTime(2027, 2, 1, 0, 0, 0, DateTimeKind.Utc) };
+        var match = BuildMatch(800 + season.Id, week, "AME", "GDL", "AME");
+        _pickList.Add(BuildPick(memberId, match, true));
+    }
+
+    #endregion
+
     #region Correcciones de revision
 
     [Fact]

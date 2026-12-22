@@ -1,5 +1,6 @@
-using System.Net;
+﻿using System.Net;
 using System.Text;
+using System.Text.Json;
 using Common;
 using Domain.Entities;
 using FluentAssertions;
@@ -28,6 +29,7 @@ public class EspnSyncServiceScoreboardTests
     public EspnSyncServiceScoreboardTests()
     {
         _uow.Setup(u => u.Weeks.GetBySeasonIdAsync(It.IsAny<int>())).ReturnsAsync(new List<Week>());
+        _uow.Setup(u => u.Matches.GetBySeasonIdAsync(It.IsAny<int>())).ReturnsAsync(new List<Match>());
         _uow.Setup(u => u.Teams.GetByEspnIdAsync(It.IsAny<int>(), It.IsAny<string>())).ReturnsAsync((Team?)null);
         _uow.Setup(u => u.Matches.GetByEspnGameIdAsync(It.IsAny<string>())).ReturnsAsync((Match?)null);
         _uow.Setup(u => u.Matches.InsertAsync(It.IsAny<Match>()))
@@ -264,6 +266,165 @@ public class EspnSyncServiceScoreboardTests
         _requestedUrls.Where(u => u.Contains("/scoreboard")).Should().OnlyContain(u => u.Contains("dates=2026&limit=1000"));
         _insertedGameIds.Should().BeEquivalentTo(new[] { "nfl-1", "nfl-pre" });
         season.StartDate.Should().BeNull();
+    }
+
+    // ── SPEC-033: jornadas de Liga MX (R-5, R-6, R-7, R-8) ───────────────────
+
+    private static League LigaMx() => new()
+    {
+        Code = "mex.1", EspnApiPath = "sports/soccer/mex.1", SportKey = "soccer", WeeksCount = 17
+    };
+
+    private static Season ClausuraSeason() => new()
+    {
+        Year = 2027, Name = "Clausura 2027", IsCurrent = false, SeasonType = 1
+    };
+
+    private static List<(string Id, string Date, string Slug, string Home, string Away)> ClausuraFixture()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "Espn", "clausura-2027.json");
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        return doc.RootElement.EnumerateArray().Select(e => (
+            e.GetProperty("id").GetString()!,
+            e.GetProperty("date").GetString()!,
+            e.GetProperty("slug").GetString()!,
+            e.GetProperty("home").GetString()!,
+            e.GetProperty("away").GetString()!)).ToList();
+    }
+
+    private static string FixtureEvent((string Id, string Date, string Slug, string Home, string Away) g) => $$$"""
+        {"id":"{{{g.Id}}}","date":"{{{g.Date}}}","season":{"slug":"{{{g.Slug}}}"},
+         "competitions":[{"status":{"type":{"name":"STATUS_SCHEDULED","state":"pre","detail":""}},
+           "competitors":[
+             {"homeAway":"home","team":{"id":"{{{g.Home}}}","name":"{{{g.Home}}}","abbreviation":"{{{g.Home}}}","displayName":"{{{g.Home}}}"}},
+             {"homeAway":"away","team":{"id":"{{{g.Away}}}","name":"{{{g.Away}}}","abbreviation":"{{{g.Away}}}","displayName":"{{{g.Away}}}"}}]}]}
+        """;
+
+    private EspnSyncService ClausuraService(IEnumerable<string> events)
+    {
+        var scoreboard = Scoreboard(events);
+        return CreateService(request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/scoreboard") && Query(request).Contains("dates=2027&")
+                ? scoreboard
+                : NotScoreboard(request));
+    }
+
+    [Theory]
+    [InlineData("Clausura 2027")]
+    [InlineData("Torneo de Primavera")] // el nombre se puede editar al crear la temporada
+    public async Task SyncFullSeasonAsync_ClausuraCalendar_CreatesSeventeenJornadasOfNineGamesWithAllTeams(string seasonName)
+    {
+        // Arrange: calendario real de ESPN (153 partidos, 18 equipos). Con el código anterior daba 19 jornadas.
+        var season = ClausuraSeason();
+        season.Name = seasonName;
+        Arrange(LigaMx(), season);
+        var fixture = ClausuraFixture();
+        var weeks = new List<Week>();
+        var matches = new List<Match>();
+        _uow.Setup(u => u.Weeks.InsertAsync(It.IsAny<Week>()))
+            .Callback<Week>(w => { w.Id = w.WeekNumber; weeks.Add(w); });
+        _uow.Setup(u => u.Matches.InsertAsync(It.IsAny<Match>()))
+            .Callback<Match>(m => matches.Add(m))
+            .ReturnsAsync(true);
+        var service = ClausuraService(fixture.Select(FixtureEvent));
+
+        // Act
+        var result = await service.SyncFullSeasonAsync(SeasonId);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        result.IrregularCalendar.Should().BeFalse();
+        weeks.Select(w => w.WeekNumber).Should().BeEquivalentTo(Enumerable.Range(1, 17));
+        var teamsByGame = fixture.ToDictionary(f => f.Id, f => (f.Home, f.Away));
+        var byWeek = matches.GroupBy(m => m.WeekId).ToList();
+        byWeek.Should().HaveCount(17);
+        foreach (var jornada in byWeek)
+        {
+            jornada.Should().HaveCount(9);
+            var teams = jornada.SelectMany(m => new[] { teamsByGame[m.EspnGameId].Home, teamsByGame[m.EspnGameId].Away }).ToList();
+            teams.Should().HaveCount(18);
+            teams.Distinct().Should().HaveCount(18);
+        }
+    }
+
+    [Fact]
+    public async Task SyncFullSeasonAsync_ClausuraWithLiguilla_KnockoutGamesStayOutOfEveryJornada()
+    {
+        // Arrange: un cuarto de final de la liguilla dentro del rango del Clausura (R-7).
+        Arrange(LigaMx(), ClausuraSeason());
+        var matches = new List<Match>();
+        _uow.Setup(u => u.Matches.InsertAsync(It.IsAny<Match>()))
+            .Callback<Match>(m => matches.Add(m))
+            .ReturnsAsync(true);
+        var events = ClausuraFixture().Select(FixtureEvent).ToList();
+        events.Add(FixtureEvent(("401999999", "2027-05-12T01:00Z", "apertura---quarterfinals", "ATL", "QRO")));
+        var service = ClausuraService(events);
+
+        // Act
+        var result = await service.SyncFullSeasonAsync(SeasonId);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        matches.Should().HaveCount(153);
+        matches.Should().NotContain(m => m.EspnGameId == "401999999");
+    }
+
+    [Fact]
+    public async Task SyncFullSeasonAsync_ClausuraCalendarMissingAGame_LoadsAnyWayAndFlagsIrregular()
+    {
+        // Arrange: sin un partido no hay 9 partidos y 18 equipos en cada jornada (R-8).
+        Arrange(LigaMx(), ClausuraSeason());
+        var events = ClausuraFixture().Where((_, i) => i != 40).Select(FixtureEvent);
+        var service = ClausuraService(events);
+
+        // Act
+        var result = await service.SyncFullSeasonAsync(SeasonId);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        result.IrregularCalendar.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task SyncWeekAsync_LigaMxGameSavedInAnotherJornada_KeepsJornadaButUpdatesDateAndScore()
+    {
+        // Arrange: el partido está guardado en la jornada 5; ESPN lo trae en la ventana de la jornada 9.
+        Arrange(LigaMx(), ClausuraSeason());
+        var week9 = new Week
+        {
+            Id = 109, SeasonId = SeasonId, WeekNumber = 9,
+            StartDate = new DateTime(2027, 3, 1, 0, 0, 0, DateTimeKind.Utc),
+            EndDate   = new DateTime(2027, 3, 4, 0, 0, 0, DateTimeKind.Utc)
+        };
+        _uow.Setup(u => u.Weeks.GetAsync(109)).ReturnsAsync(week9);
+        _uow.Setup(u => u.Weeks.GetAsync(105)).ReturnsAsync(new Week { Id = 105, SeasonId = SeasonId, WeekNumber = 5 });
+        var existing = new Match
+        {
+            EspnGameId = "401944000", WeekId = 105, HomeTeamId = 1, AwayTeamId = 2,
+            DateUtc = new DateTime(2027, 1, 20, 20, 0, 0, DateTimeKind.Utc), StatusState = "pre"
+        };
+        _uow.Setup(u => u.Matches.GetByEspnGameIdAsync("401944000")).ReturnsAsync(existing);
+        var scoreboard = Scoreboard(
+            """
+            {"id":"401944000","date":"2027-03-02T20:00Z","season":{"slug":"torneo-clausura"},
+             "competitions":[{"status":{"type":{"name":"STATUS_FINAL","state":"post","detail":"Final"}},
+               "competitors":[
+                 {"homeAway":"home","score":"2","winner":true,"team":{"id":"1","name":"A","abbreviation":"ATL","displayName":"Atlas"}},
+                 {"homeAway":"away","score":"1","team":{"id":"2","name":"B","abbreviation":"QRO","displayName":"Queretaro"}}]}]}
+            """);
+        var service = CreateService(request =>
+            request.RequestUri!.AbsolutePath.EndsWith("/scoreboard") ? scoreboard : NotScoreboard(request));
+
+        // Act
+        var result = await service.SyncWeekAsync(109);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        existing.WeekId.Should().Be(105);
+        existing.DateUtc.Should().Be(new DateTime(2027, 3, 2, 20, 0, 0, DateTimeKind.Utc));
+        existing.HomeScore.Should().Be(2);
+        existing.AwayScore.Should().Be(1);
+        _uow.Verify(u => u.Matches.UpdateAsync(existing), Times.Once);
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler

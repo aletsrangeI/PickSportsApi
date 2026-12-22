@@ -76,6 +76,65 @@ public class EspnScoreboardParser
         return grouped;
     }
 
+    /// <summary>
+    /// SPEC-033 (R-5, R-6): asigna EspnWeekNumber a cada partido de Liga MX.
+    /// Prioridad: (a) ID conocido de 2026 (ResolveLigaMxJornada), (b) jornada ya guardada (knownWeeks),
+    /// (c) primera jornada (1, 2, 3…) donde no aparezca ninguno de los dos equipos, en orden de fecha.
+    /// Devuelve true si el calendario es regular: cada jornada de 1 a max contiene a todos los equipos exactamente una vez.
+    /// </summary>
+    public static bool AssignLigaMxJornadas(List<ParsedGame> games, IReadOnlyDictionary<string, int> knownWeeks)
+    {
+        if (games.Count == 0) return true;
+
+        // Equipos ocupados por jornada (EspnTeamId).
+        var occupied = new Dictionary<int, HashSet<string>>();
+        void Occupy(ParsedGame g, int week)
+        {
+            g.EspnWeekNumber = week;
+            if (!occupied.TryGetValue(week, out var set))
+                occupied[week] = set = new HashSet<string>();
+            set.Add(g.HomeTeam.EspnTeamId);
+            set.Add(g.AwayTeam.EspnTeamId);
+        }
+
+        var pending = new List<ParsedGame>();
+        foreach (var g in games)
+        {
+            var fixedWeek = ResolveLigaMxJornada(g.EspnGameId);
+            if (fixedWeek > 0)
+                Occupy(g, fixedWeek);
+            else if (knownWeeks.TryGetValue(g.EspnGameId, out var known) && known > 0)
+                Occupy(g, known);
+            else
+                pending.Add(g);
+        }
+
+        foreach (var g in pending.OrderBy(p => p.DateUtc).ThenBy(p => p.EspnGameId, StringComparer.Ordinal))
+        {
+            var week = 1;
+            while (occupied.TryGetValue(week, out var set)
+                && (set.Contains(g.HomeTeam.EspnTeamId) || set.Contains(g.AwayTeam.EspnTeamId)))
+            {
+                week++;
+            }
+            Occupy(g, week);
+        }
+
+        // Regularidad: cada jornada 1..max debe listar todos los equipos distintos exactamente una vez.
+        var allTeams = games.SelectMany(g => new[] { g.HomeTeam.EspnTeamId, g.AwayTeam.EspnTeamId })
+                            .ToHashSet();
+        var maxWeek = games.Max(g => g.EspnWeekNumber);
+        for (var week = 1; week <= maxWeek; week++)
+        {
+            var slots = games.Where(g => g.EspnWeekNumber == week)
+                             .SelectMany(g => new[] { g.HomeTeam.EspnTeamId, g.AwayTeam.EspnTeamId })
+                             .ToList();
+            if (slots.Count != allTeams.Count || slots.Distinct().Count() != allTeams.Count || !allTeams.SetEquals(slots))
+                return false;
+        }
+        return true;
+    }
+
     // ─── Calendar ─────────────────────────────────────────────────────────────
 
     /// <summary>

@@ -303,6 +303,26 @@ public class QuinielaApplicationSeasonTests
         result.isSuccess.Should().BeTrue();
     }
 
+    [Fact]
+    public async Task StartNextSeason_InviteCodeUsesYearOfNewSeason()
+    {
+        // Arrange: la temporada nueva es 2027 aunque el reloj diga otra cosa.
+        SetupValidScenario();
+        _uow.Setup(u => u.Seasons.GetCurrentSeasonAsync(LeagueId))
+            .ReturnsAsync(new Season { Id = NextSeasonId, LeagueId = LeagueId, Name = "Clausura 2027", Year = 2027 });
+        Quiniela? created = null;
+        _uow.Setup(u => u.Quinielas.InsertAsync(It.IsAny<Quiniela>()))
+            .Callback<Quiniela>(q => created = q).ReturnsAsync(true);
+        _uow.Setup(u => u.Quinielas.UpdateAsync(It.IsAny<Quiniela>())).ReturnsAsync(true);
+
+        // Act
+        var result = await CreateApp().StartNextSeasonAsync(QuinielaId, OwnerId, new StartNextSeasonDto());
+
+        // Assert
+        result.isSuccess.Should().BeTrue();
+        created!.InviteCode.Should().StartWith("MX-2027-");
+    }
+
     // ---------------- StartNextSeasonAsync: caso feliz ----------------
 
     [Fact]

@@ -1798,6 +1798,11 @@ namespace Persistence.Migrations
                     b.Property<DateTime?>("FinishedAtUtc")
                         .HasColumnType("timestamp without time zone");
 
+                    b.Property<bool>("FinishedSilently")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<bool>("IsCurrent")
                         .HasColumnType("boolean");
 
