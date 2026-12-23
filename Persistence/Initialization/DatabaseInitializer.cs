@@ -15,8 +15,8 @@ public class DatabaseInitializer
     private const int NflRegularWeeksCount = 18;
     /// <summary>Valor por defecto de <c>League.WeeksCount</c>.</summary>
     private const int DefaultWeeksCount = 17;
-    /// <summary>Version minima obligatoria del cliente (release 1.9.0). Subirla fuerza la actualizacion de la PWA.</summary>
-    private const string ClientVersionFloor = "1.9.0";
+    /// <summary>Version minima obligatoria del cliente (release 2.0.0). Subirla fuerza la actualizacion de la PWA.</summary>
+    private const string ClientVersionFloor = "2.0.0";
 
     private readonly ApplicationDbContext _context;
     private readonly ILogger<DatabaseInitializer> _logger;

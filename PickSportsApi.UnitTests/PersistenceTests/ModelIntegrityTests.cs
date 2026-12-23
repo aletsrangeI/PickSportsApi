@@ -69,8 +69,8 @@ public class ModelIntegrityTests : IDisposable
 
         var configs = await _context.SystemConfigs.ToListAsync();
         Assert.NotEmpty(configs);
-        Assert.Contains(configs, c => c.Key == "App:MinSupportedClientVersion" && c.Value == "1.9.0");
-        Assert.Contains(configs, c => c.Key == "App:LatestClientVersion" && c.Value == "1.9.0");
+        Assert.Contains(configs, c => c.Key == "App:MinSupportedClientVersion" && c.Value == "2.0.0");
+        Assert.Contains(configs, c => c.Key == "App:LatestClientVersion" && c.Value == "2.0.0");
     }
 
     [Fact]
@@ -88,7 +88,7 @@ public class ModelIntegrityTests : IDisposable
 
         // Assert
         var configs = await _context.SystemConfigs.ToListAsync();
-        Assert.Equal("1.9.0", configs.Single(c => c.Key == "App:MinSupportedClientVersion").Value);
+        Assert.Equal("2.0.0", configs.Single(c => c.Key == "App:MinSupportedClientVersion").Value);
         Assert.Equal("2.0.0", configs.Single(c => c.Key == "App:LatestClientVersion").Value);
     }
 
