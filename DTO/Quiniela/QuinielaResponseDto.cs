@@ -22,6 +22,8 @@ public class QuinielaResponseDto
     public bool IsArchived { get; set; }
     /// <summary>SPEC-013: trofeos, rachas y duelos activos en esta quiniela.</summary>
     public bool GamificationEnabled { get; set; }
+    /// <summary>SPEC-032: sobres y álbum de cartas activos en esta quiniela.</summary>
+    public bool CardsEnabled { get; set; }
     public int OwnerId { get; set; }
     public string OwnerName { get; set; } = null!;
     public string? UserRole { get; set; }

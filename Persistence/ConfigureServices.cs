@@ -62,6 +62,9 @@ public static class ConfigureServices
         services.AddScoped<IQuinielaNotificationSettingRepository, QuinielaNotificationSettingRepository>();
         services.AddScoped<INotificationInboxRepository, NotificationInboxRepository>();
 
+        // SPEC-032: cartas coleccionables
+        services.AddScoped<ICardRepository, CardRepository>();
+
         // Dynamic Form Repositories
         services.AddScoped<ICatalogoRepository, CatalogoRepository>();
         services.AddScoped<IContenidoCatalogoRepository, ContenidoCatalogoRepository>();

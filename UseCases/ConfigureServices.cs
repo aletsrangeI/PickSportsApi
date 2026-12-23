@@ -89,6 +89,11 @@ public static class ConfigureServices
         services.AddScoped<IDuelApplication, UseCases.Duels.DuelApplication>();
         services.AddScoped<IChampionApplication, UseCases.Champions.ChampionApplication>();
 
+        // SPEC-032: cartas coleccionables. El motor es puro; el azar es criptográfico y se sustituye en pruebas.
+        services.AddSingleton<UseCases.Cards.CardPackEngine>();
+        services.AddSingleton<ICardRandom, UseCases.Cards.CryptoCardRandom>();
+        services.AddScoped<ICardApplication, UseCases.Cards.CardApplication>();
+
         // SPEC-028: proveedor PandaScore (esports de League of Legends).
         // Las opciones se arman a mano porque esta capa no recibe IConfiguration.
         services.AddOptions();

@@ -73,6 +73,11 @@ public class ApplicationDbContext : DbContext
     public DbSet<SystemConfig> SystemConfigs { get; set; }
     public DbSet<UserAvatarFile> UserAvatarFiles { get; set; }
 
+    // SPEC-032: cartas coleccionables
+    public DbSet<CardPack> CardPacks { get; set; }
+    public DbSet<MemberCard> MemberCards { get; set; }
+    public DbSet<CardImage> CardImages { get; set; }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.ApplyConfigurationsFromAssembly(Assembly.GetExecutingAssembly());

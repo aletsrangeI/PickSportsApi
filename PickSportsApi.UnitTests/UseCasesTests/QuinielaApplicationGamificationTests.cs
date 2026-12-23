@@ -369,4 +369,24 @@ public class QuinielaApplicationGamificationTests
         result.Message.Should().Be("Nueva temporada creada exitosamente.");
         _insertedNext!.GamificationEnabled.Should().BeTrue();
     }
+
+    // ---------------- SPEC-032: las cartas se heredan al abrir temporada ----------------
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartNextSeason_CopiesCardsEnabled(bool cardsEnabled)
+    {
+        // Arrange: la quiniela anterior tiene las cartas encendidas o apagadas.
+        var previous = SetupNextSeasonScenario(previousGamification: false);
+        previous.CardsEnabled = cardsEnabled;
+
+        // Act
+        var result = await CreateApp().StartNextSeasonAsync(QuinielaId, OwnerId, new StartNextSeasonDto());
+
+        // Assert
+        result.isSuccess.Should().BeTrue();
+        _insertedNext!.CardsEnabled.Should().Be(cardsEnabled);
+        previous.CardsEnabled.Should().Be(cardsEnabled);
+    }
 }

@@ -40,6 +40,9 @@ public interface IUnitOfWork : IDisposable
     IFormFieldRepository FormFields { get; }
     IUserAvatarFileRepository UserAvatarFiles { get; }
 
+    // SPEC-032: cartas coleccionables
+    ICardRepository Cards { get; }
+
     // Custom Events
     ICustomEventRepository CustomEvents { get; }
 

@@ -239,6 +239,8 @@ public class QuinielaApplication : IQuinielaApplication
             SeasonId = next.Id,
             // SPEC-033 T-06: la nueva temporada elige la gamificación; null hereda la anterior. La anterior no cambia.
             GamificationEnabled = request.GamificationEnabled ?? quiniela.GamificationEnabled,
+            // SPEC-032: las cartas se heredan igual que la gamificación; la anterior no cambia.
+            CardsEnabled = quiniela.CardsEnabled,
             IsActive = true,
             Active = true,
             Created = now

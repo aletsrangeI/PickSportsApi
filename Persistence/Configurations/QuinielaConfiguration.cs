@@ -21,6 +21,7 @@ public class QuinielaConfiguration : IEntityTypeConfiguration<Quiniela>
         builder.Property(q => q.QuinielaType).HasDefaultValue(QuinielaType.Sports);
 
         builder.Property(q => q.GamificationEnabled).HasDefaultValue(false);
+        builder.Property(q => q.CardsEnabled).HasDefaultValue(false);
 
         builder.HasIndex(q => q.InviteCode).IsUnique();
 

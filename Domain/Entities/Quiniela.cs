@@ -26,6 +26,9 @@ public class Quiniela : BaseAuditableEntity
     /// <summary>SPEC-013: activa trofeos, rachas y duelos en esta quiniela. Apagado por defecto (no altera quinielas existentes).</summary>
     public bool GamificationEnabled { get; set; }
 
+    /// <summary>SPEC-032: activa sobres y álbum de cartas. Apagado por defecto; solo Liga MX.</summary>
+    public bool CardsEnabled { get; set; }
+
     public League? League { get; set; }
     public Season? Season { get; set; }
     public User Owner { get; set; } = null!;
