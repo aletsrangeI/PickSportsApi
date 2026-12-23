@@ -30,7 +30,7 @@ public class ScoringEngineGeneralTitleTests
     public void General_ConIncludeTitle_MuestraElNombreDelTitulo()
     {
         // Arrange
-        var members = MemberWithTitle(AchievementCatalog.SoloYoLoVi);
+        var members = MemberWithTitle(AchievementCatalog.LevelCode(AchievementCatalog.SoloYoLoVi, AchievementCatalog.Gold));
 
         // Act
         var row = _engine.CalculateGeneralStandings(members, GeneralPicks(), 1, 1, includeTitle: true).Single();
@@ -43,7 +43,7 @@ public class ScoringEngineGeneralTitleTests
     public void General_SinIncludeTitle_EsNulo()
     {
         // Arrange
-        var members = MemberWithTitle(AchievementCatalog.SoloYoLoVi);
+        var members = MemberWithTitle(AchievementCatalog.LevelCode(AchievementCatalog.SoloYoLoVi, AchievementCatalog.Gold));
 
         // Act
         var row = _engine.CalculateGeneralStandings(members, GeneralPicks(), 1, 1, includeTitle: false).Single();
@@ -70,7 +70,7 @@ public class ScoringEngineGeneralTitleTests
     public void Semanal_ConIncludeTitleSinHeat_MuestraTituloYNoHeat()
     {
         // Arrange
-        var members = MemberWithTitle(AchievementCatalog.SoloYoLoVi);
+        var members = MemberWithTitle(AchievementCatalog.LevelCode(AchievementCatalog.SoloYoLoVi, AchievementCatalog.Gold));
         var matches = new List<Match> { new() { Id = 1, StatusState = "post", WinnerAbbr = "X", DateUtc = Start } };
         var picks = new List<Pick> { new() { MemberId = 1, MatchId = 1, IsHit = true } };
 

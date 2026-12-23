@@ -541,7 +541,7 @@ public class DuelApplicationTests
 
         saved.Should().NotBeNull();
         saved!.ChampionMemberId.Should().Be(2, "3 pts y 1 victoria cada uno con la tabla completa; desempata TotalHits (Beto 30 > Ana 10)");
-        ctx.Achievements.Verify(x => x.GrantAsync(b.UserId, "INDISCUTIDO_DEL_COLISEO", QuinielaId, SeasonId), Times.Once);
+        ctx.Achievements.Verify(x => x.GrantAsync(b.UserId, "CAMPEON_DE_DUELOS", QuinielaId, SeasonId), Times.Once);
     }
 
     [Fact]
@@ -558,7 +558,7 @@ public class DuelApplicationTests
         tracked.ChampionMemberId.Should().Be(2);
         tracked.ClosedAt.Should().Be(originalClose);
         ctx.Achievements.Verify(x => x.GrantAsync(a.UserId, It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>()), Times.Never);
-        ctx.Achievements.Verify(x => x.GrantAsync(b.UserId, "INDISCUTIDO_DEL_COLISEO", QuinielaId, SeasonId), Times.Once);
+        ctx.Achievements.Verify(x => x.GrantAsync(b.UserId, "CAMPEON_DE_DUELOS", QuinielaId, SeasonId), Times.Once);
     }
 
     [Fact]
@@ -576,7 +576,7 @@ public class DuelApplicationTests
         saved.Should().NotBeNull();
         saved!.ChampionMemberId.Should().Be(1, "los puntos mandan sobre los aciertos de temporada");
         saved.ClosedAt.Should().NotBeNull();
-        ctx.Achievements.Verify(x => x.GrantAsync(a.UserId, "INDISCUTIDO_DEL_COLISEO", QuinielaId, SeasonId), Times.Once);
+        ctx.Achievements.Verify(x => x.GrantAsync(a.UserId, "CAMPEON_DE_DUELOS", QuinielaId, SeasonId), Times.Once);
         ctx.Achievements.Verify(x => x.GrantAsync(b.UserId, It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>()), Times.Never);
     }
 
@@ -593,7 +593,7 @@ public class DuelApplicationTests
         await ctx.Sut.ResolveWeekAsync(QuinielaId, WeekId);
 
         saved!.ChampionMemberId.Should().Be(2);
-        ctx.Achievements.Verify(x => x.GrantAsync(b.UserId, "INDISCUTIDO_DEL_COLISEO", QuinielaId, SeasonId), Times.Once);
+        ctx.Achievements.Verify(x => x.GrantAsync(b.UserId, "CAMPEON_DE_DUELOS", QuinielaId, SeasonId), Times.Once);
     }
 
     [Fact]
@@ -609,7 +609,7 @@ public class DuelApplicationTests
         await ctx.Sut.ResolveWeekAsync(QuinielaId, WeekId);
 
         saved!.ChampionMemberId.Should().Be(2, "Alfa va antes que Zeta");
-        ctx.Achievements.Verify(x => x.GrantAsync(b.UserId, "INDISCUTIDO_DEL_COLISEO", QuinielaId, SeasonId), Times.Once);
+        ctx.Achievements.Verify(x => x.GrantAsync(b.UserId, "CAMPEON_DE_DUELOS", QuinielaId, SeasonId), Times.Once);
     }
 
     [Fact]
@@ -714,7 +714,7 @@ public class DuelApplicationTests
     {
         var ctx = new Ctx().WithMembership(OwnerUserId, "MEMBER");
         var f1 = Fx(1, 1, 1, 2);
-        f1.HomeMember = Member(1, titleCode: "INDISCUTIDO_DEL_COLISEO");
+        f1.HomeMember = Member(1, titleCode: "CAMPEON_DE_DUELOS");
         f1.AwayMember = Member(2, titleCode: "NO_EXISTE");
         ctx.AllFixtures = new() { f1, Fx(2, 2, 1, 2), Fx(3, 2, 3, null, "BYE") };
 
@@ -723,7 +723,7 @@ public class DuelApplicationTests
 
         all.Should().HaveCount(3);
         week2.Should().HaveCount(2);
-        all[0].Home.EquippedTitle.Should().Be("Gladiador Legendario");
+        all[0].Home.EquippedTitle.Should().Be("Rey de los Duelos");
         all[0].Away!.EquippedTitle.Should().BeNull();
         week2.Single(f => f.Id == 3).Away.Should().BeNull();
         all[0].IsResolved.Should().BeFalse();
@@ -987,7 +987,7 @@ public class DuelApplicationTests
         asChampion.QuinielaName.Should().Be("Liga");
         asChampion.CupName.Should().Be("Copa X");
         asChampion.PunishmentText.Should().Be("Castigo");
-        asChampion.Title.Should().Be("Gladiador Legendario");
+        asChampion.Title.Should().Be("Rey de los Duelos");
         asChampion.Champion.MemberId.Should().Be(1);
     }
 

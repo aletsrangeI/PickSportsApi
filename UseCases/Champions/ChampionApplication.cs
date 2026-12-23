@@ -1,6 +1,7 @@
 using Common;
 using Domain.Common;
 using Domain.Entities;
+using Domain.Gamification;
 using DTO.Champions;
 using DTO.Scoring;
 using Interface.Persistence;
@@ -25,17 +26,20 @@ public class ChampionApplication : IChampionApplication
     private readonly ScoringEngine _scoringEngine;
     private readonly INotificationDispatcher _dispatcher;
     private readonly IAppLogger<ChampionApplication>? _logger;
+    private readonly IAchievementApplication? _achievementApplication;
 
     public ChampionApplication(
         IUnitOfWork unitOfWork,
         ScoringEngine scoringEngine,
         INotificationDispatcher dispatcher,
-        IAppLogger<ChampionApplication>? logger = null)
+        IAppLogger<ChampionApplication>? logger = null,
+        IAchievementApplication? achievementApplication = null)
     {
         _unitOfWork = unitOfWork;
         _scoringEngine = scoringEngine;
         _dispatcher = dispatcher;
         _logger = logger;
+        _achievementApplication = achievementApplication;
     }
 
     // ---------------------------------------------------------------- Salon de Campeones
@@ -150,6 +154,9 @@ public class ChampionApplication : IChampionApplication
         var champion = general.Members.FirstOrDefault(m => m.Id == championStanding.MemberId);
         if (champion == null) return;
 
+        // Antes del anuncio: PrepareAnnouncementAsync devuelve null si ya se anunció, y el trofeo aún podría faltar.
+        await GrantQuinielaChampionTrophyAsync(quiniela, quinielaId, seasonId, champion);
+
         var announcement = await PrepareAnnouncementAsync(
             quinielaId, seasonId, QuinielaChampionKind, champion.Id);
         if (announcement == null) return;
@@ -162,6 +169,26 @@ public class ChampionApplication : IChampionApplication
             QuinielaChampionKind, quinielaId, seasonId, champion.Id);
 
         await SendAnnouncementPushesAsync(announcement, champion, general.Members, championContent, generalContent, quinielaId, seasonId);
+    }
+
+    /// <summary>SPEC-025 R-7: otorga Campeón de la Quiniela al usuario del primer lugar. Un fallo se registra y no impide el anuncio.</summary>
+    private async Task GrantQuinielaChampionTrophyAsync(Quiniela quiniela, int quinielaId, int seasonId, QuinielaMember champion)
+    {
+        if (!quiniela.GamificationEnabled || _achievementApplication == null) return;
+
+        try
+        {
+            var granted = await _achievementApplication.GrantAsync(
+                champion.UserId, AchievementCatalog.CampeonDeQuiniela, quinielaId, seasonId);
+            if (granted)
+                await _unitOfWork.Save();
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(
+                "[Champions] Error al otorgar el trofeo Campeón de la Quiniela en la quiniela {0}, temporada {1} al usuario {2}: {3}",
+                quinielaId, seasonId, champion.UserId, ex.Message);
+        }
     }
 
     private async Task<ChampionAnnouncement?> PrepareAnnouncementAsync(int quinielaId, int seasonId, string kind, int championMemberId)

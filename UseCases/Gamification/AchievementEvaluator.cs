@@ -5,11 +5,17 @@ using UseCases.Scoring;
 namespace UseCases.Gamification;
 
 /// <summary>
-/// SPEC-013: motor puro que decide que trofeos del catalogo cumple cada miembro con los picks de UNA temporada.
-/// No toca repositorios. COLECCIONISTA_DE_BRONCE no se evalua aqui (depende de lo ya otorgado): lo resuelve la aplicacion.
+/// SPEC-025: motor puro que mide el progreso de cada miembro con los picks de UNA temporada y decide que niveles cumple.
+/// No toca repositorios. Los trofeos unicos (campeones y Coleccionista) los resuelve la aplicacion.
 /// </summary>
 public class AchievementEvaluator
 {
+    /// <summary>Miembros activos con pick calificado que exige una jornada (o un partido) para contar en las familias de ranking.</summary>
+    private const int MinActiveMembers = 4;
+    private const int PerfectWeekMinMatches = 9;
+    private const int PodiumPlaces = 3;
+    private const string MvpAward = "MVP";
+
     private readonly ScoringEngine _scoringEngine;
 
     public AchievementEvaluator(ScoringEngine? scoringEngine = null)
@@ -18,97 +24,61 @@ public class AchievementEvaluator
     }
 
     /// <param name="members">Miembros activos de la quiniela.</param>
-    /// <param name="seasonPicks">Picks de la quiniela de UNA sola temporada (con Match cargado).</param>
-    /// <param name="seasonAwards">Galardones de la quiniela (se filtran por las jornadas de la temporada).</param>
-    /// <returns>Codigos cumplidos por MemberId (solo miembros que cumplen al menos uno).</returns>
-    public Dictionary<int, HashSet<string>> Evaluate(
+    /// <param name="seasonPicks">Picks de jornadas REGULARES de una sola temporada (con Match cargado).</param>
+    /// <param name="seasonAwards">Galardones de la quiniela (se filtran por las jornadas de seasonPicks).</param>
+    /// <param name="realMatchIdsByWeek">Partidos reales por jornada (sin pospuestos).</param>
+    /// <returns>Progreso por MemberId; una entrada por cada miembro recibido.</returns>
+    public Dictionary<int, MemberProgress> Measure(
         IReadOnlyList<QuinielaMember> members,
         IReadOnlyList<Pick> seasonPicks,
         IReadOnlyList<WeeklyAward> seasonAwards,
         IReadOnlyDictionary<int, HashSet<int>>? realMatchIdsByWeek = null)
     {
-        var result = new Dictionary<int, HashSet<string>>();
+        // Los picks huerfanos (sin jornada) no cuentan para nada.
+        var picks = seasonPicks.Where(p => WeekKey(p) != 0).ToList();
+        var activeIds = members.Select(m => m.Id).ToHashSet();
+        var picksByWeek = picks.GroupBy(WeekKey).ToDictionary(g => g.Key, g => g.ToList());
 
-        // Los picks huerfanos (sin Match/Week) no pertenecen a ninguna jornada: no cuentan para nada.
-        seasonPicks = seasonPicks.Where(p => WeekKey(p) != 0).ToList();
-
-        // Jornadas con al menos un pick calificado = jornadas calificadas de la temporada.
-        var picksByWeek = seasonPicks.GroupBy(WeekKey).ToDictionary(g => g.Key, g => g.ToList());
+        // Jornada calificada: tiene al menos un pick con IsHit.
         var qualifiedWeeks = picksByWeek
             .Where(kv => kv.Value.Any(p => p.IsHit.HasValue))
             .ToDictionary(kv => kv.Key, kv => kv.Value);
-        // Partidos REALES de cada jornada (los que carga la aplicacion). Sin ese dato se usan los partidos que tienen picks.
+
+        // Jornada con ranking: al menos MinActiveMembers miembros activos con pick calificado.
+        var rankedWeeks = qualifiedWeeks
+            .Where(kv => kv.Value
+                .Where(p => p.IsHit.HasValue && activeIds.Contains(p.MemberId))
+                .Select(p => p.MemberId)
+                .Distinct()
+                .Count() >= MinActiveMembers)
+            .Select(kv => kv.Key)
+            .ToHashSet();
+
+        // Partidos REALES de cada jornada. Sin ese dato se usan los partidos que tienen picks.
         HashSet<int> RealMatchIds(int weekKey) =>
             realMatchIdsByWeek != null && realMatchIdsByWeek.TryGetValue(weekKey, out var ids)
                 ? ids
                 : picksByWeek[weekKey].Select(p => p.MatchId).ToHashSet();
 
-        void Add(int memberId, string code)
+        // SOLO_YO_LO_VI: partido con >= MinActiveMembers miembros activos con pick calificado y exactamente 1 acierto.
+        var soloYoLoVi = new Dictionary<int, int>();
+        foreach (var matchGroup in picks
+                     .Where(p => activeIds.Contains(p.MemberId) && p.IsHit.HasValue)
+                     .GroupBy(p => p.MatchId))
         {
-            if (!result.TryGetValue(memberId, out var set))
+            if (matchGroup.Select(p => p.MemberId).Distinct().Count() < MinActiveMembers) continue;
+            var hitters = matchGroup.Where(p => p.IsHit == true).Select(p => p.MemberId).Distinct().ToList();
+            if (hitters.Count == 1)
             {
-                set = new HashSet<string>();
-                result[memberId] = set;
+                soloYoLoVi[hitters[0]] = soloYoLoVi.GetValueOrDefault(hitters[0]) + 1;
             }
-            set.Add(code);
         }
 
-        var picksByMember = seasonPicks.GroupBy(p => p.MemberId).ToDictionary(g => g.Key, g => g.ToList());
-
-        foreach (var member in members)
+        // EN_EL_PODIO: Top 3 (con al menos un acierto) de cada jornada con ranking.
+        var podio = new Dictionary<int, int>();
+        foreach (var weekKey in rankedWeeks)
         {
-            if (!picksByMember.TryGetValue(member.Id, out var mine)) continue;
-
-            var graded = mine.Where(p => p.IsHit.HasValue).ToList();
-            if (graded.Count == 0) continue;
-
-            if (graded.Any(p => p.IsHit == true)) Add(member.Id, AchievementCatalog.PrimeraSangre);
-            if (graded.Any(p => p.IsUpsetHit)) Add(member.Id, AchievementCatalog.OlfatoDeSorpresa);
-            if (graded.Count(p => p.IsUpsetHit) >= 5) Add(member.Id, AchievementCatalog.CazadorDeSorpresas);
-
-            // Jornadas calificadas en las que el miembro jugo (al menos un pick calificado).
-            var memberWeeks = graded.GroupBy(WeekKey).Select(g => g.Key).Where(qualifiedWeeks.ContainsKey).ToList();
-            if (memberWeeks.Count >= 5) Add(member.Id, AchievementCatalog.FielAlColiseo);
-
-            int noAutoWeeks = 0;
-            foreach (var weekKey in memberWeeks)
-            {
-                var weekPicks = mine.Where(p => WeekKey(p) == weekKey).ToList();
-                bool allManual = weekPicks.All(p => !p.IsAutoFilled);
-                if (allManual) noAutoWeeks++;
-
-                var realIds = RealMatchIds(weekKey);
-                var pickedIds = weekPicks.Select(p => p.MatchId).ToHashSet();
-                bool coversWeek = realIds.Count > 0 && realIds.All(pickedIds.Contains);
-
-                if (allManual && coversWeek) Add(member.Id, AchievementCatalog.JornadaCompleta);
-
-                var gradedWeek = weekPicks.Where(p => p.IsHit.HasValue).ToList();
-                var realPicks = weekPicks.Where(p => realIds.Contains(p.MatchId)).ToList();
-                if (coversWeek && realIds.Count >= 5 && realPicks.All(p => p.IsHit == true))
-                {
-                    Add(member.Id, AchievementCatalog.SemanaInvicta);
-                }
-
-                // La racha se mide sobre TODOS los picks de la jornada: un pick sin calificar corta la racha.
-                if (MaxHitStreak(weekPicks) >= 5) Add(member.Id, AchievementCatalog.RachaDeFuego);
-            }
-
-            if (noAutoWeeks >= 10) Add(member.Id, AchievementCatalog.ConstanciaDeAcero);
-        }
-
-        // SOLO_YO_LO_VI: partido con >= 4 miembros activos con pick CALIFICADO y exactamente 1 acierto.
-        var activeIds = members.Select(m => m.Id).ToHashSet();
-        foreach (var matchGroup in seasonPicks.Where(p => activeIds.Contains(p.MemberId) && p.IsHit.HasValue).GroupBy(p => p.MatchId))
-        {
-            if (matchGroup.Select(p => p.MemberId).Distinct().Count() < 4) continue;
-            var hits = matchGroup.Where(p => p.IsHit == true).Select(p => p.MemberId).Distinct().ToList();
-            if (hits.Count == 1) Add(hits[0], AchievementCatalog.SoloYoLoVi);
-        }
-
-        // EN_EL_PODIO: Top 3 (con al menos un acierto) de alguna jornada calificada.
-        foreach (var (_, weekPicks) in qualifiedWeeks)
-        {
+            var weekPicks = picksByWeek[weekKey];
             var matches = weekPicks
                 .Select(p => p.Match)
                 .Where(m => m != null)
@@ -116,30 +86,114 @@ public class AchievementEvaluator
                 .Select(g => g.First())
                 .ToList();
             var standings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches);
-            // Ranking de competicion: el umbral son los aciertos de quien ocupa la posicion 3 (o la ultima si hay menos);
+            // Ranking de competicion: el umbral son los aciertos de quien ocupa el puesto 3 (o el ultimo si hay menos);
             // los empatados en ese umbral tambien llegan al podio.
             var ordered = standings.OrderByDescending(s => s.Hits).ToList();
             if (ordered.Count == 0) continue;
-            int threshold = ordered[Math.Min(3, ordered.Count) - 1].Hits;
+            int threshold = ordered[Math.Min(PodiumPlaces, ordered.Count) - 1].Hits;
             foreach (var s in standings.Where(s => s.Hits >= threshold && s.Hits > 0))
             {
-                Add(s.MemberId, AchievementCatalog.EnElPodio);
+                podio[s.MemberId] = podio.GetValueOrDefault(s.MemberId) + 1;
             }
         }
 
-        // TRICAMPEON_DE_JORNADA: >= 3 galardones MVP dentro de las jornadas de la temporada.
-        var seasonWeekKeys = picksByWeek.Keys.ToHashSet();
-        foreach (var g in seasonAwards
-                     .Where(a => a.AwardType == "MVP" && seasonWeekKeys.Contains(a.WeekId))
-                     .GroupBy(a => a.MemberId))
+        // REY_DE_LA_JORNADA: jornadas DISTINTAS con galardon MVP, solo jornadas con ranking.
+        var mvpWeeks = seasonAwards
+            .Where(a => a.AwardType == MvpAward && rankedWeeks.Contains(a.WeekId) && activeIds.Contains(a.MemberId))
+            .GroupBy(a => a.MemberId)
+            .ToDictionary(g => g.Key, g => g.Select(a => a.WeekId).Distinct().Count());
+
+        var picksByMember = picks.GroupBy(p => p.MemberId).ToDictionary(g => g.Key, g => g.ToList());
+        var result = new Dictionary<int, MemberProgress>();
+
+        foreach (var member in members)
         {
-            if (g.Select(a => a.WeekId).Distinct().Count() >= 3 && members.Any(m => m.Id == g.Key))
+            var mine = picksByMember.GetValueOrDefault(member.Id) ?? new List<Pick>();
+            var graded = mine.Where(p => p.IsHit.HasValue).ToList();
+
+            int racha = 0;
+            int jornadaGrande = 0;
+            int constancia = 0;
+            bool perfectWeek = false;
+
+            foreach (var group in mine.GroupBy(WeekKey))
             {
-                Add(g.Key, AchievementCatalog.TricampeonDeJornada);
+                var weekKey = group.Key;
+                var weekPicks = group.ToList();
+
+                // La racha se corta por un pick sin calificar o fallado, y nunca continua entre jornadas.
+                racha = Math.Max(racha, MaxHitStreak(weekPicks));
+                jornadaGrande = Math.Max(jornadaGrande, weekPicks.Count(p => p.IsHit == true));
+
+                if (!qualifiedWeeks.ContainsKey(weekKey) || !weekPicks.Any(p => p.IsHit.HasValue)) continue;
+
+                var realIds = RealMatchIds(weekKey);
+                var pickedIds = weekPicks.Select(p => p.MatchId).ToHashSet();
+                bool coversWeek = realIds.Count > 0 && realIds.All(pickedIds.Contains);
+
+                // Solo cuentan los picks de partidos reales: un pospuesto autollenado no anula la jornada (R-5).
+                if (coversWeek && weekPicks.Where(p => realIds.Contains(p.MatchId)).All(p => !p.IsAutoFilled))
+                {
+                    constancia++;
+                }
+
+                if (realIds.Count >= PerfectWeekMinMatches
+                    && realIds.All(id => weekPicks.Any(p => p.MatchId == id && p.IsHit == true)))
+                {
+                    perfectWeek = true;
+                }
             }
+
+            var values = new Dictionary<string, int>
+            {
+                [AchievementCatalog.RachaDeFuego] = racha,
+                [AchievementCatalog.CazadorDeSorpresas] = graded.Count(p => p.IsUpsetHit),
+                [AchievementCatalog.Punteria] = graded.Count(p => p.IsHit == true),
+                [AchievementCatalog.SoloYoLoVi] = soloYoLoVi.GetValueOrDefault(member.Id),
+                [AchievementCatalog.ReyDeLaJornada] = mvpWeeks.GetValueOrDefault(member.Id),
+                [AchievementCatalog.EnElPodio] = podio.GetValueOrDefault(member.Id),
+                [AchievementCatalog.JornadaGrande] = jornadaGrande,
+                [AchievementCatalog.Constancia] = constancia,
+            };
+
+            result[member.Id] = new MemberProgress(values, perfectWeek);
         }
 
         return result;
+    }
+
+    /// <summary>Codigos de nivel que cumple ese progreso (incluye los niveles inferiores).</summary>
+    public static HashSet<string> CodesFor(MemberProgress progress)
+    {
+        var codes = new HashSet<string>();
+
+        foreach (var family in AchievementCatalog.Families)
+        {
+            int value = progress.Values.TryGetValue(family.Key, out var v) ? v : 0;
+            foreach (var level in AchievementCatalog.LevelsOf(family.Key))
+            {
+                // Jornada Perfecta (Platino de JORNADA_GRANDE) solo se da por jornada perfecta, nunca por valor.
+                if (family.Key == AchievementCatalog.JornadaGrande && level.Tier == AchievementCatalog.Platinum)
+                {
+                    if (progress.PerfectWeek) codes.Add(level.Code);
+                    continue;
+                }
+
+                if (level.Target is int target && value >= target)
+                {
+                    codes.Add(level.Code);
+                }
+            }
+
+            if (family.Key == AchievementCatalog.JornadaGrande && progress.PerfectWeek)
+            {
+                codes.Add(AchievementCatalog.LevelCode(family.Key, AchievementCatalog.Bronze));
+                codes.Add(AchievementCatalog.LevelCode(family.Key, AchievementCatalog.Silver));
+                codes.Add(AchievementCatalog.LevelCode(family.Key, AchievementCatalog.Gold));
+            }
+        }
+
+        return codes;
     }
 
     public static int WeekKey(Pick p) => p.Match?.WeekId is > 0 ? p.Match.WeekId : p.Match?.Week?.Id ?? 0;

@@ -11,6 +11,8 @@ public class AchievementDto
     public string Tier { get; set; } = null!;
     public int Gamerscore { get; set; }
     public string? TitleName { get; set; }
+    /// <summary>Familia del nivel (SPEC-025); null en los trofeos unicos.</summary>
+    public string? Family { get; set; }
     public int SeasonId { get; set; }
     public DateTime UnlockedAt { get; set; }
     public bool IsSeen { get; set; }
@@ -24,6 +26,26 @@ public class LockedAchievementDto
     public string Description { get; set; } = null!;
     public string Tier { get; set; } = null!;
     public int Gamerscore { get; set; }
+    /// <summary>Familia del nivel (SPEC-025); null en los trofeos unicos.</summary>
+    public string? Family { get; set; }
+    /// <summary>Valor que otorga el nivel; null en los trofeos unicos.</summary>
+    public int? Target { get; set; }
+}
+
+/// <summary>Progreso de una familia de trofeos en la temporada consultada (SPEC-025).</summary>
+public class FamilyProgressDto
+{
+    public string Key { get; set; } = null!;
+    public string Name { get; set; } = null!;
+    /// <summary>Que cuenta la familia.</summary>
+    public string Metric { get; set; } = null!;
+    /// <summary>Unidad para la barra ("7 de 10 sorpresas").</summary>
+    public string Unit { get; set; } = null!;
+    public int Current { get; set; }
+    /// <summary>Meta del siguiente nivel sin ganar; null si ya tiene todos.</summary>
+    public int? NextTarget { get; set; }
+    /// <summary>BRONZE | SILVER | GOLD | PLATINUM; null si ya tiene todos.</summary>
+    public string? NextTier { get; set; }
 }
 
 public class SeasonScoreDto
@@ -47,6 +69,8 @@ public class AchievementShowcaseDto
     public List<SeasonScoreDto> AvailableSeasons { get; set; } = new();
     public List<AchievementDto> Unlocked { get; set; } = new();
     public List<LockedAchievementDto> Locked { get; set; } = new();
+    /// <summary>Progreso por familia, en el orden del catalogo (SPEC-025).</summary>
+    public List<FamilyProgressDto> Families { get; set; } = new();
 }
 
 public class EquipTitleDto

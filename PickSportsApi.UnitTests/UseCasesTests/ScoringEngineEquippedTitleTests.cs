@@ -29,7 +29,7 @@ public class ScoringEngineEquippedTitleTests
     public void EquippedTitle_ConGamificacionYTituloEquipado_MuestraElNombreDelTitulo()
     {
         // Arrange
-        var members = MemberWithTitle(AchievementCatalog.SoloYoLoVi);
+        var members = MemberWithTitle(AchievementCatalog.LevelCode(AchievementCatalog.SoloYoLoVi, AchievementCatalog.Gold));
 
         // Act
         var standing = _engine.CalculateWeeklyStandings(members, OnePick(), OneMatch(), includeHeat: true).Single();
@@ -42,7 +42,7 @@ public class ScoringEngineEquippedTitleTests
     public void EquippedTitle_SinGamificacion_NoSeExpone()
     {
         // Arrange
-        var members = MemberWithTitle(AchievementCatalog.SoloYoLoVi);
+        var members = MemberWithTitle(AchievementCatalog.LevelCode(AchievementCatalog.SoloYoLoVi, AchievementCatalog.Gold));
 
         // Act
         var standing = _engine.CalculateWeeklyStandings(members, OnePick(), OneMatch(), includeHeat: false).Single();

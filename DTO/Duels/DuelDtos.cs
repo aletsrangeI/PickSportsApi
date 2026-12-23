@@ -105,7 +105,7 @@ public class HallOfFameEntryDto
     public int? BestDuelWeekNumber { get; set; }
     public string? CupName { get; set; }
     public string? PunishmentText { get; set; }
-    public string Title { get; set; } = "Gladiador Legendario";
+    public string Title { get; set; } = "Rey de los Duelos";
     /// <summary>True si quien consulta es el campeon (puede editar la copa).</summary>
     public bool CanEditCup { get; set; }
 }

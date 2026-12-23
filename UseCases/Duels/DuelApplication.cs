@@ -19,7 +19,7 @@ public class DuelApplication : IDuelApplication
 
     private const int WinPoints = 3;
     private const int DrawPoints = 1;
-    private const string HallOfFameTitle = "Gladiador Legendario";
+    private const string HallOfFameTitle = "Rey de los Duelos";
 
     private readonly IUnitOfWork _unitOfWork;
     private readonly IAchievementApplication _achievementApplication;
@@ -263,7 +263,7 @@ public class DuelApplication : IDuelApplication
         if (membersById.TryGetValue(champion.MemberId, out var championMember) && quiniela.SeasonId.HasValue)
         {
             await _achievementApplication.GrantAsync(
-                championMember.UserId, AchievementCatalog.IndiscutidoDelColiseo, quiniela.Id, quiniela.SeasonId.Value);
+                championMember.UserId, AchievementCatalog.CampeonDeDuelos, quiniela.Id, quiniela.SeasonId.Value);
         }
     }
 
