@@ -374,6 +374,34 @@ public class ChallengeApplication : IChallengeApplication
         return MapToChallengeDto(challenge, week, memberMap, matchMap, matches, weekPicks, null, null, isEsports);
     }
 
+    public async Task RemoveMemberFromOpenChallengesAsync(int quinielaId, int memberId, CancellationToken ct = default)
+    {
+        var challenges = await _unitOfWork.Challenges.GetOpenChallengesByMemberAsync(quinielaId, memberId, ct);
+
+        // Baja silenciosa (SPEC-036 R10): aquí no se usa _dispatcher y nadie queda marcado como DECLINED.
+        foreach (var challenge in challenges)
+        {
+            var participant = challenge.Participants.FirstOrDefault(p => p.MemberId == memberId);
+            if (participant == null) continue;
+
+            var remaining = challenge.Participants.Where(p => p.MemberId != memberId).ToList();
+            var accepted = remaining.Count(p => p.Status == "ACCEPTED");
+
+            // Si ya participaba, hacen falta 2 aceptados; si solo estaba invitada, también basta con que alguien siga pendiente.
+            var stillViable = accepted >= 2
+                              || (participant.Status != "ACCEPTED" && remaining.Any(p => p.Status == "PENDING"));
+
+            await _unitOfWork.Challenges.RemoveParticipantAsync(participant, ct);
+
+            if (!stillViable)
+            {
+                challenge.Status = "CANCELLED";
+                challenge.LastModified = DateTime.UtcNow;
+                await _unitOfWork.Challenges.UpdateAsync(challenge);
+            }
+        }
+    }
+
     public async Task<ChallengeDto> RespondChallengeAsync(
         int quinielaId,
         int challengeId,

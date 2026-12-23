@@ -12,4 +12,6 @@ public interface IPickRepository : IGenericRepository<Pick>
     Task<bool> UpsertPickAsync(Pick pick);
     Task<int> InsertMissingAutoFilledPicksAsync(IEnumerable<Pick> picks);
     Task<bool> InsertRangeAsync(IEnumerable<Pick> picks);
+    /// <summary>SPEC-036: borra físicamente los pronósticos del integrante en la quiniela y guarda.</summary>
+    Task DeleteByMemberAsync(int quinielaId, int memberId);
 }

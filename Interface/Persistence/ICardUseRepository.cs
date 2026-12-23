@@ -20,6 +20,9 @@ public interface ICardUseRepository : IGenericRepository<CardUse>
     /// </summary>
     Task<bool> TryAddAsync(CardUse use, IReadOnlyList<PickAuditLog> logs, CancellationToken ct = default);
 
+    /// <summary>SPEC-036: borra físicamente los usos del integrante en la quiniela y guarda. Sus copias y sobres se conservan.</summary>
+    Task DeleteByMemberAsync(int quinielaId, int memberId, CancellationToken ct = default);
+
     /// <summary>Cambia SelectionJson de un uso y guarda la bitácora en un solo SaveChanges.</summary>
     Task UpdateSelectionAsync(int useId, string selectionJson, PickAuditLog log, CancellationToken ct = default);
 

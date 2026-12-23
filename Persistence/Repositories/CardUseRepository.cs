@@ -76,6 +76,17 @@ public class CardUseRepository : GenericRepository<CardUse>, ICardUseRepository
         await _context.SaveChangesAsync(ct);
     }
 
+    public async Task DeleteByMemberAsync(int quinielaId, int memberId, CancellationToken ct = default)
+    {
+        var existing = await _dbSet
+            .Where(u => u.QuinielaId == quinielaId && u.MemberId == memberId)
+            .ToListAsync(ct);
+        if (existing.Count == 0) return;
+
+        _dbSet.RemoveRange(existing);
+        await _context.SaveChangesAsync(ct);
+    }
+
     /// <summary>Sobrescribe Points de los usos indicados en un solo SaveChanges.</summary>
     public async Task SavePointsAsync(IReadOnlyDictionary<int, int> pointsByUseId, CancellationToken ct = default)
     {

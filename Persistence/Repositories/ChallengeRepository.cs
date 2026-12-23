@@ -87,6 +87,23 @@ public class ChallengeRepository : GenericRepository<QuinielaChallenge>, IChalle
             .FirstOrDefaultAsync(p => p.ChallengeId == challengeId && p.MemberId == memberId, ct);
     }
 
+    public async Task<List<QuinielaChallenge>> GetOpenChallengesByMemberAsync(int quinielaId, int memberId, CancellationToken ct = default)
+    {
+        // Rastreada: el llamador quita la participación y, si hace falta, cancela el reto.
+        return await _dbSet
+            .Include(c => c.Participants)
+            .Where(c => c.QuinielaId == quinielaId
+                        && (c.Status == "PENDING_ACCEPTANCE" || c.Status == "ACTIVE")
+                        && c.Participants.Any(p => p.MemberId == memberId))
+            .ToListAsync(ct);
+    }
+
+    public async Task RemoveParticipantAsync(QuinielaChallengeParticipant participant, CancellationToken ct = default)
+    {
+        _context.Set<QuinielaChallengeParticipant>().Remove(participant);
+        await _context.SaveChangesAsync(ct);
+    }
+
     public async Task AddParticipantAsync(QuinielaChallengeParticipant participant, CancellationToken ct = default)
     {
         await _context.Set<QuinielaChallengeParticipant>().AddAsync(participant, ct);

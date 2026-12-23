@@ -15,9 +15,14 @@ public class QuinielasController : ControllerBase
 {
     private readonly IQuinielaApplication _quinielaApplication;
 
-    public QuinielasController(IQuinielaApplication quinielaApplication)
+    private readonly IMemberRemovalApplication _memberRemovalApplication;
+
+    public QuinielasController(
+        IQuinielaApplication quinielaApplication,
+        IMemberRemovalApplication memberRemovalApplication)
     {
         _quinielaApplication = quinielaApplication;
+        _memberRemovalApplication = memberRemovalApplication;
     }
 
     private int GetCurrentUserId()
@@ -137,6 +142,23 @@ public class QuinielasController : ControllerBase
         }
 
         return Ok(response);
+    }
+
+    [HttpDelete("{id}/members/{memberId}")]
+    public async Task<IActionResult> RemoveMember(int id, int memberId, CancellationToken ct = default)
+    {
+        var userId = GetCurrentUserId();
+        if (userId <= 0) return Unauthorized();
+
+        var response = await _memberRemovalApplication.RemoveAsync(id, memberId, userId, ct);
+        return response.Data switch
+        {
+            RemoveMemberStatus.Removed => Ok(response),
+            RemoveMemberStatus.NotOwner => StatusCode(StatusCodes.Status403Forbidden, response),
+            RemoveMemberStatus.NotFound => NotFound(response),
+            RemoveMemberStatus.Failed => StatusCode(StatusCodes.Status500InternalServerError, response),
+            _ => BadRequest(response)
+        };
     }
 
     [HttpGet("{id}/claim-links")]

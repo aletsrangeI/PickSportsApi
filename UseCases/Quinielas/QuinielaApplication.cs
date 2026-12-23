@@ -434,6 +434,13 @@ public class QuinielaApplication : IQuinielaApplication
         detailDto.UserRole = myMembership?.Role ?? (quiniela.OwnerId == userId ? "OWNER" : null);
         detailDto.CurrentUserMemberId = myMembership?.Id;
 
+        // SPEC-036: solo el dueño, y solo entre torneos. Las jornadas se consultan únicamente si hace falta.
+        if (quiniela.OwnerId == userId && quiniela.IsActive && quiniela.Season != null && quiniela.SeasonId != null)
+        {
+            var weeks = await _unitOfWork.Weeks.GetBySeasonAsync(quiniela.SeasonId.Value);
+            detailDto.CanRemoveMembers = MemberRemovalWindow.IsOpen(quiniela, quiniela.Season, weeks, DateTime.UtcNow);
+        }
+
         response.isSuccess = true;
         response.Message = "Detalle de quiniela obtenido con éxito.";
         response.Data = detailDto;
@@ -478,27 +485,42 @@ public class QuinielaApplication : IQuinielaApplication
             return response;
         }
 
-        var newMember = new QuinielaMember
+        // SPEC-036 R13: quien fue eliminado regresa reactivando su fila (índice único quiniela-usuario).
+        var member = await _unitOfWork.QuinielaMembers.GetInactiveMembershipAsync(quiniela.Id, userId);
+        bool saved;
+        if (member != null)
         {
-            QuinielaId = quiniela.Id,
-            UserId = userId,
-            Alias = request.Alias.Trim(),
-            Role = "MEMBER",
-            PaidFee = false,
-            JoinedAt = DateTime.UtcNow,
-            Active = true,
-            Created = DateTime.UtcNow
-        };
+            member.Active = true;
+            member.Alias = request.Alias.Trim();
+            member.Role = "MEMBER";
+            member.PaidFee = false;
+            member.JoinedAt = DateTime.UtcNow;
+            saved = await _unitOfWork.QuinielaMembers.UpdateAsync(member);
+        }
+        else
+        {
+            member = new QuinielaMember
+            {
+                QuinielaId = quiniela.Id,
+                UserId = userId,
+                Alias = request.Alias.Trim(),
+                Role = "MEMBER",
+                PaidFee = false,
+                JoinedAt = DateTime.UtcNow,
+                Active = true,
+                Created = DateTime.UtcNow
+            };
+            saved = await _unitOfWork.QuinielaMembers.InsertAsync(member);
+        }
 
-        var inserted = await _unitOfWork.QuinielaMembers.InsertAsync(newMember);
-        if (!inserted)
+        if (!saved)
         {
             response.isSuccess = false;
             response.Message = "Error al unirse a la quiniela.";
             return response;
         }
 
-        var memberDto = _mapper.Map<QuinielaMemberDto>(newMember);
+        var memberDto = _mapper.Map<QuinielaMemberDto>(member);
         memberDto.DisplayName = user.DisplayName;
         memberDto.AvatarUrl = user.AvatarUrl;
 

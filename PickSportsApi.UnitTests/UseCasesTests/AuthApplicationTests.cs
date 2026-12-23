@@ -288,6 +288,126 @@ public class AuthApplicationTests
         Assert.Null(user.Token); // Token consumido
     }
 
+    // ---------------- SPEC-036 R14: vincular una cuenta con una membresía dada de baja ----------------
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task VincularCuenta_ConFilaDadaDeBaja_LaReactivaConElHistorialDeLaTemporal(bool desdeSesionIniciada)
+    {
+        // Arrange
+        var (temporary, inactive) = SetupLinkWithMemberships(hasInactive: true);
+        var updates = new List<(int Id, bool Active)>();
+        _unitOfWorkMock.Setup(u => u.QuinielaMembers.UpdateAsync(It.IsAny<QuinielaMember>()))
+            .Callback<QuinielaMember>(m => updates.Add((m.Id, m.Active)))
+            .ReturnsAsync(true);
+
+        // Act
+        var result = await LinkAsync(desdeSesionIniciada);
+
+        // Assert
+        Assert.True(result.isSuccess, result.Message);
+        Assert.True(inactive.Active);
+        Assert.Equal(20, inactive.UserId);
+        Assert.Equal("Temporal", inactive.Alias);
+        Assert.Equal("ADMIN", inactive.Role);
+        Assert.True(inactive.PaidFee);
+        Assert.Equal(temporary.JoinedAt, inactive.JoinedAt);
+        Assert.Equal(
+            (11, 12, 13, 14, 15, 16),
+            (inactive.TotalPoints, inactive.TotalHits, inactive.TotalUpsets,
+                inactive.TotalHumillaciones, inactive.CurrentStreak, inactive.BestStreak));
+        Assert.False(temporary.Active);
+        Assert.Equal(10, temporary.UserId); // no se mueve: chocaría con el índice único
+        Assert.Equal(new[] { (50, true), (60, false) }, updates);
+        _unitOfWorkMock.Verify(u => u.QuinielaMembers.TransferHistoryAsync(60, 50), Times.Once);
+        _unitOfWorkMock.Verify(u => u.CommitTransactionAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task VincularCuenta_SiFallaElTraspaso_RevierteYNoConfirma(bool desdeSesionIniciada)
+    {
+        // Arrange
+        SetupLinkWithMemberships(hasInactive: true);
+        _unitOfWorkMock.Setup(u => u.QuinielaMembers.UpdateAsync(It.IsAny<QuinielaMember>())).ReturnsAsync(true);
+        _unitOfWorkMock.Setup(u => u.QuinielaMembers.TransferHistoryAsync(60, 50))
+            .ThrowsAsync(new InvalidOperationException("fallo"));
+
+        // Act
+        await Assert.ThrowsAsync<InvalidOperationException>(() => LinkAsync(desdeSesionIniciada));
+
+        // Assert
+        _unitOfWorkMock.Verify(u => u.RollbackTransactionAsync(It.IsAny<CancellationToken>()), Times.Once);
+        _unitOfWorkMock.Verify(u => u.CommitTransactionAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task VincularCuenta_SinFilaDadaDeBaja_MueveLaTemporalComoSiempre(bool desdeSesionIniciada)
+    {
+        // Arrange
+        var (temporary, _) = SetupLinkWithMemberships(hasInactive: false);
+        _unitOfWorkMock.Setup(u => u.QuinielaMembers.UpdateAsync(It.IsAny<QuinielaMember>())).ReturnsAsync(true);
+
+        // Act
+        var result = await LinkAsync(desdeSesionIniciada);
+
+        // Assert
+        Assert.True(result.isSuccess, result.Message);
+        Assert.Equal(20, temporary.UserId);
+        Assert.True(temporary.Active);
+        _unitOfWorkMock.Verify(u => u.QuinielaMembers.UpdateAsync(temporary), Times.Once);
+        _unitOfWorkMock.Verify(u => u.QuinielaMembers.TransferHistoryAsync(It.IsAny<int>(), It.IsAny<int>()), Times.Never);
+    }
+
+    private (QuinielaMember Temporary, QuinielaMember Inactive) SetupLinkWithMemberships(bool hasInactive)
+    {
+        var tempUser = new User { Id = 10, Username = "tmp", Email = "tmp@quiniela.local", Token = "tok", Active = true };
+        var realUser = new User
+        {
+            Id = 20, Username = "real", Email = "real@x.com", DisplayName = "Real",
+            PasswordHash = _passwordHasher.Hash("Password123!"), Active = true
+        };
+        var temporary = new QuinielaMember
+        {
+            Id = 60, QuinielaId = 4, UserId = 10, Alias = "Temporal", Role = "ADMIN", PaidFee = true,
+            JoinedAt = new DateTime(2026, 2, 3), TotalPoints = 11, TotalHits = 12, TotalUpsets = 13,
+            TotalHumillaciones = 14, CurrentStreak = 15, BestStreak = 16, Active = true
+        };
+        var inactive = new QuinielaMember { Id = 50, QuinielaId = 4, UserId = 20, Alias = "Anterior", Role = "MEMBER" };
+
+        _unitOfWorkMock.Setup(u => u.Users.GetByTokenAsync("tok")).ReturnsAsync(tempUser);
+        _unitOfWorkMock.Setup(u => u.Users.GetByEmailAsync("real@x.com")).ReturnsAsync(realUser);
+        _unitOfWorkMock.Setup(u => u.Users.GetAsync(20)).ReturnsAsync(realUser);
+        _unitOfWorkMock.Setup(u => u.Users.UpdateAsync(It.IsAny<User>())).ReturnsAsync(true);
+        _unitOfWorkMock.Setup(u => u.QuinielaMembers.GetByUserIdAsync(10))
+            .ReturnsAsync(new List<QuinielaMember> { temporary });
+        _unitOfWorkMock.Setup(u => u.QuinielaMembers.GetMembershipAsync(4, 20)).ReturnsAsync((QuinielaMember?)null);
+        _unitOfWorkMock.Setup(u => u.QuinielaMembers.GetInactiveMembershipAsync(4, 20))
+            .ReturnsAsync(hasInactive ? inactive : null);
+
+        return (temporary, inactive);
+    }
+
+    /// <summary>Las dos vinculaciones: activar el enlace con un correo ya registrado, o vincular estando en sesión.</summary>
+    private Task<global::Common.Response<AuthResponseDto>> LinkAsync(bool desdeSesionIniciada)
+    {
+        var app = new AuthApplication(
+            _unitOfWorkMock.Object,
+            _jwtMock.Object,
+            _passwordHasher,
+            _mapper,
+            _registerValidator,
+            _loginValidator);
+
+        return desdeSesionIniciada
+            ? app.LinkClaimedMemberForCurrentUserAsync(20, "tok")
+            : app.ClaimAccountAsync(new ClaimAccountRequestDto { Token = "tok", Email = "real@x.com", Password = "Password123!" });
+    }
+
     [Fact]
     public async Task UploadAvatarAsync_WithValidImage_UpdatesAvatarUrlAndReturnsUpdatedProfile()
     {

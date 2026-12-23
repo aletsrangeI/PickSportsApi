@@ -64,8 +64,7 @@ public class DuelApplication : IDuelApplication
         if (quiniela.SeasonId == null) return Fail("La quiniela no tiene temporada asignada.");
 
         var league = quiniela.LeagueId.HasValue ? await _unitOfWork.Leagues.GetAsync(quiniela.LeagueId.Value) : null;
-        // Las ligas de proveedor sin jornadas fijas (SPEC-028) no tienen WeeksCount confiable: no se programan duelos.
-        if (league == null || !league.UsesEspn || league.WeeksCount <= 0) return Fail("La liga no tiene jornadas regulares definidas.");
+        if (!HasRegularWeeks(league)) return Fail("La liga no tiene jornadas regulares definidas.");
 
         var members = (await _unitOfWork.QuinielaMembers.GetMembersAsync(quinielaId))
             .OrderBy(m => m.Id)
@@ -76,30 +75,13 @@ public class DuelApplication : IDuelApplication
             return Fail("Ya hay duelos resueltos; no se puede regenerar el calendario.");
 
         var seed = Random.Shared.Next();
-        var schedule = RoundRobinScheduler.Generate(members.Select(m => m.Id).ToList(), league.WeeksCount, seed);
+        var schedule = RoundRobinScheduler.Generate(members.Select(m => m.Id).ToList(), league!.WeeksCount, seed);
 
-        foreach (var fixture in schedule.Fixtures) fixture.QuinielaId = quinielaId;
-
-        // Regenerar conserva la copa y el castigo ya fijados; el campeon y el cierre se reinician.
         QuinielaDuelSeason info;
         await _unitOfWork.BeginTransactionAsync();
         try
         {
-            var existing = await _unitOfWork.Duels.GetSeasonInfoAsync(quinielaId);
-            info = new QuinielaDuelSeason
-            {
-                QuinielaId = quinielaId,
-                Seed = seed,
-                GeneratedAt = DateTime.UtcNow,
-                ChampionMemberId = null,
-                ClosedAt = null,
-                CupName = existing?.CupName,
-                PunishmentText = existing?.PunishmentText,
-            };
-
-            await _unitOfWork.Duels.DeleteFixturesAsync(quinielaId);
-            await _unitOfWork.Duels.InsertFixturesAsync(schedule.Fixtures);
-            await _unitOfWork.Duels.UpsertSeasonInfoAsync(info);
+            info = await ReplaceScheduleAsync(quinielaId, seed, schedule);
             await _unitOfWork.CommitTransactionAsync();
         }
         catch (Exception)
@@ -114,6 +96,65 @@ public class DuelApplication : IDuelApplication
             quinielaId, league.WeeksCount, schedule.RoundsPerLeg, schedule.Legs,
             schedule.DuelWeeks, schedule.RestWeeks, info);
         return response;
+    }
+
+    public async Task RescheduleWithoutMemberAsync(int quinielaId, int excludedMemberId)
+    {
+        // Sin calendario previo no hay nada que rehacer. No depende de GamificationEnabled: un calendario apagado también se corrige.
+        if (!(await _unitOfWork.Duels.GetFixturesAsync(quinielaId)).Any()) return;
+
+        if (await _unitOfWork.Duels.AnyResolvedAsync(quinielaId))
+            throw new InvalidOperationException("Ya hay duelos resueltos; no se puede regenerar el calendario.");
+
+        var memberIds = (await _unitOfWork.QuinielaMembers.GetMembersAsync(quinielaId))
+            .Where(m => m.Id != excludedMemberId)
+            .Select(m => m.Id)
+            .OrderBy(id => id)
+            .ToList();
+
+        var quiniela = await _unitOfWork.Quinielas.GetAsync(quinielaId);
+        var league = quiniela?.LeagueId is int leagueId ? await _unitOfWork.Leagues.GetAsync(leagueId) : null;
+
+        // Sin rivales o sin jornadas regulares: se borra el calendario; la copa y el castigo quedan intactos.
+        if (memberIds.Count < 2 || !HasRegularWeeks(league))
+        {
+            await _unitOfWork.Duels.DeleteFixturesAsync(quinielaId);
+            return;
+        }
+
+        var seed = Random.Shared.Next();
+        var schedule = RoundRobinScheduler.Generate(memberIds, league!.WeeksCount, seed);
+        await ReplaceScheduleAsync(quinielaId, seed, schedule);
+    }
+
+    /// <summary>Las ligas de proveedor sin jornadas fijas (SPEC-028) no tienen WeeksCount confiable: no se programan duelos.</summary>
+    private static bool HasRegularWeeks(League? league)
+        => league is { UsesEspn: true, WeeksCount: > 0 };
+
+    /// <summary>
+    /// Sustituye el calendario guardado por el sorteo dado. Conserva la copa y el castigo ya fijados;
+    /// el campeón y el cierre se reinician. No abre transacción: el llamador es dueño de ella.
+    /// </summary>
+    private async Task<QuinielaDuelSeason> ReplaceScheduleAsync(int quinielaId, int seed, DuelSchedule schedule)
+    {
+        foreach (var fixture in schedule.Fixtures) fixture.QuinielaId = quinielaId;
+
+        var existing = await _unitOfWork.Duels.GetSeasonInfoAsync(quinielaId);
+        var info = new QuinielaDuelSeason
+        {
+            QuinielaId = quinielaId,
+            Seed = seed,
+            GeneratedAt = DateTime.UtcNow,
+            ChampionMemberId = null,
+            ClosedAt = null,
+            CupName = existing?.CupName,
+            PunishmentText = existing?.PunishmentText,
+        };
+
+        await _unitOfWork.Duels.DeleteFixturesAsync(quinielaId);
+        await _unitOfWork.Duels.InsertFixturesAsync(schedule.Fixtures);
+        await _unitOfWork.Duels.UpsertSeasonInfoAsync(info);
+        return info;
     }
 
     public async Task<Response<DuelScheduleDto>> GetScheduleAsync(int quinielaId, int userId)

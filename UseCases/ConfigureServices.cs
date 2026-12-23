@@ -39,6 +39,7 @@ public static class ConfigureServices
         services.AddScoped<ISeasonProvisioner, UseCases.Seasons.SeasonProvisioner>();
         services.AddScoped<ISeasonAdminApplication, UseCases.Seasons.SeasonAdminApplication>();
         services.AddScoped<IQuinielaApplication, QuinielaApplication>();
+        services.AddScoped<IMemberRemovalApplication, MemberRemovalApplication>();
         services.AddScoped<IUsersApplication, UsersApplication>();
         services.AddScoped<IContenidoCatalogoApplication, ContenidoCatalogosApplication>();
         services.AddScoped<IFormFieldApplication, FormFieldApplication>();

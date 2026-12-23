@@ -106,6 +106,17 @@ public class PickRepository : GenericRepository<Pick>, IPickRepository
         return inserted;
     }
 
+    public async Task DeleteByMemberAsync(int quinielaId, int memberId)
+    {
+        var existing = await _dbSet
+            .Where(p => p.QuinielaId == quinielaId && p.MemberId == memberId)
+            .ToListAsync();
+        if (existing.Count == 0) return;
+
+        _dbSet.RemoveRange(existing);
+        await _context.SaveChangesAsync();
+    }
+
     public async Task<bool> InsertRangeAsync(IEnumerable<Pick> picks)
     {
         await _dbSet.AddRangeAsync(picks);

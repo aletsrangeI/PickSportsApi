@@ -298,6 +298,13 @@ public class AuthApplication : IAuthApplication
                 var existingMembership = await _unitOfWork.QuinielaMembers.GetMembershipAsync(mem.QuinielaId, existingUserWithEmail.Id);
                 if (existingMembership == null)
                 {
+                    var inactive = await _unitOfWork.QuinielaMembers.GetInactiveMembershipAsync(mem.QuinielaId, existingUserWithEmail.Id);
+                    if (inactive != null)
+                    {
+                        await ReactivateWithHistoryAsync(inactive, mem);
+                        continue;
+                    }
+
                     mem.UserId = existingUserWithEmail.Id;
                     mem.User = existingUserWithEmail;
                     await _unitOfWork.QuinielaMembers.UpdateAsync(mem);
@@ -477,6 +484,13 @@ public class AuthApplication : IAuthApplication
             var existingMembership = await _unitOfWork.QuinielaMembers.GetMembershipAsync(mem.QuinielaId, currentUser.Id);
             if (existingMembership == null)
             {
+                var inactive = await _unitOfWork.QuinielaMembers.GetInactiveMembershipAsync(mem.QuinielaId, currentUser.Id);
+                if (inactive != null)
+                {
+                    await ReactivateWithHistoryAsync(inactive, mem);
+                    continue;
+                }
+
                 mem.UserId = currentUser.Id;
                 mem.User = currentUser;
                 await _unitOfWork.QuinielaMembers.UpdateAsync(mem);
@@ -518,6 +532,42 @@ public class AuthApplication : IAuthApplication
         };
 
         return response;
+    }
+
+    /// <summary>
+    /// SPEC-036 R14: el usuario ya tenía una fila dada de baja en esa quiniela y el índice único impide mover la temporal.
+    /// Se reactiva la suya con los datos y el historial de la temporal, y la temporal se desactiva.
+    /// </summary>
+    private async Task ReactivateWithHistoryAsync(QuinielaMember inactive, QuinielaMember temporary)
+    {
+        inactive.Alias = temporary.Alias;
+        inactive.Role = temporary.Role;
+        inactive.PaidFee = temporary.PaidFee;
+        inactive.JoinedAt = temporary.JoinedAt;
+        inactive.TotalPoints = temporary.TotalPoints;
+        inactive.TotalHits = temporary.TotalHits;
+        inactive.TotalUpsets = temporary.TotalUpsets;
+        inactive.TotalHumillaciones = temporary.TotalHumillaciones;
+        inactive.CurrentStreak = temporary.CurrentStreak;
+        inactive.BestStreak = temporary.BestStreak;
+        inactive.Active = true;
+
+        // Todo o nada: a medias, la persona quedaría duplicada y un reintento ya no entraría por aquí.
+        await _unitOfWork.BeginTransactionAsync();
+        try
+        {
+            await _unitOfWork.QuinielaMembers.UpdateAsync(inactive);
+            await _unitOfWork.QuinielaMembers.TransferHistoryAsync(temporary.Id, inactive.Id);
+
+            temporary.Active = false;
+            await _unitOfWork.QuinielaMembers.UpdateAsync(temporary);
+            await _unitOfWork.CommitTransactionAsync();
+        }
+        catch
+        {
+            await _unitOfWork.RollbackTransactionAsync();
+            throw;
+        }
     }
 
     public async Task<Response<UserProfileDto>> UploadAvatarAsync(
