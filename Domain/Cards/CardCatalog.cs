@@ -63,20 +63,20 @@ public static class CardCatalog
 
     private static readonly List<CardDefinition> Commons = new()
     {
-        Common(1, "Chiquimarco", "var", "Pitó la semifinal del 7-1 en Brasil 2014. Nada lo sorprende."),
+        Common(1, "Paco Chacón", "var", "Un día salió a pitar sin tarjetas."),
         Common(2, "Arturo Brizio", "var", "Dos Mundiales con el silbato: 1994 y 1998."),
         Common(3, "La cabina del VAR", "var", "Unos segundos de silencio y todo puede cambiar."),
-        Common(4, "La tablilla", "cambio", "Sale el 9, entra la esperanza."),
+        Common(4, "Víctor Guzmán", "cambio", "Final de 2016, minuto 93: Pachuca campeón en Monterrey."),
         Common(5, "Aquivaldo Mosquera", "cambio", "Al 89 de la final de 2013 encendió la noche del Azteca."),
         Common(6, "Maradona en Dorados", "medio", "Llegó en 2018 y llevó a Culiacán a dos finales seguidas."),
         Common(7, "Comerciales eternos", "medio", "Volvemos… y ya había caído el gol."),
         Common(8, "Cuauhtémoc Blanco", "enroque", "Francia 98: donde había uno, aparece el otro."),
         Common(9, "Benjamín Galindo", "enroque", "Derecha o izquierda: el Maestro pegaba igual."),
-        Common(10, "Bofo Bautista", "enroque", "Campeón con Chivas en 2006, a su manera."),
+        Common(10, "Bofo Bautista", "enroque", "Con el 100 en la espalda y ninguna prisa."),
         Common(11, "Ronaldinho", "refuerzo", "En 2014 llegó a Querétaro y la Corregidora se quedó chica."),
         Common(12, "André-Pierre Gignac", "refuerzo", "Llegó a Tigres en 2015 y ya no se quiso ir."),
         Common(13, "La baja de última hora", "comodin", "La alineación ya estaba impresa."),
-        Common(14, "La alineación confirmada", "comodin", "Una hora antes sale la lista. Ahí empieza el partido."),
+        Common(14, "Jarochito", "comodin", "2019: el tlacuache no venía en la alineación y jugó igual."),
         Common(15, "Cabecita Rodríguez", "empate", "Su gol cerró 23 años de espera en 2021."),
         Common(16, "Joel Huiqui", "empate", "De interino a bicampeón en 2026. El verbo, en pausa."),
         Common(17, "La noche del diluvio", "paraguas", "Azteca, final de 2013: nadie se movió de su butaca."),
@@ -110,7 +110,7 @@ public static class CardCatalog
         Common(45, "La Bombonera de Toluca", "local", "El mediodía y la altura también juegan."),
         Common(46, "Estadio Azteca", "local", "Tres Mundiales: 1970, 1986 y 2026."),
         Common(47, "El pacto de caballeros", "parejo", "Nadie lo firmó y todos lo conocen."),
-        Common(48, "El empate que sirve a los dos", "parejo", "Faltan diez minutos y nadie cruza la media cancha."),
+        Common(48, "El 4-0 de Pumas", "remontada", "2020: perdió 4-0 la ida, ganó 4-0 la vuelta y pasó."),
         Common(49, "Atlas 2021", "liguilla", "Setenta años después, campeón."),
         Common(50, "Aleco Irarragorri", "liguilla", "Cantó «Color Esperanza» entre derrotas y la afición acabó cantándola."),
         Common(51, "El festejo ante La Volpe", "mvp", "Cuauhtémoc, recostado en el césped frente a la banca del Atlas."),
@@ -120,9 +120,9 @@ public static class CardCatalog
         Common(55, "Rafael Márquez", "capitan", "Capitán en cinco Mundiales."),
         Common(56, "Claudio Suárez", "capitan", "El Emperador: 177 partidos con el Tri."),
         Common(57, "Gerardo Torrado", "capitan", "El Borrego nunca pidió permiso para barrerse."),
-        Common(58, "Turco Mohamed", "gafete", "Le prometió un título a su hijo y lo cumplió en 2019."),
+        Common(58, "Turco Mohamed", "gafete", "Campeón con cuatro equipos. Que nadie le mueva la cábala."),
         Common(59, "La camiseta sin lavar", "gafete", "Funcionó una vez. No se toca."),
-        Common(60, "Piojo Herrera", "gafete", "Un gol se grita completo o no se grita.")
+        Common(60, "Piojo Herrera", "gafete", "Gol en el Azteca: primero el grito, luego la transformación.")
     };
 
     public static readonly IReadOnlyList<CardDefinition> All = BuildAll();
