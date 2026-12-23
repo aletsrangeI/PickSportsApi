@@ -616,6 +616,22 @@ public class SeasonAdminApplicationTests
     }
 
     [Fact]
+    public async Task SyncAsync_L1_CuentaPartidosNuevosMasActualizados()
+    {
+        // Arrange (SPEC-035 R2): 153 nuevos y 10 actualizados se muestran como 163 partidos.
+        _seasons.Setup(s => s.GetAsync(7)).ReturnsAsync(MakeSeason(7, MxLeagueId, 2027, 1, "Clausura 2027"));
+        SetupUser(AdminId, "ADMIN");
+        _espn.Setup(e => e.SyncFullSeasonAsync(7, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncResult(true, 17, 153, 18, "L1_CALENDAR", null, MatchesUpdated: 10));
+
+        // Act
+        var result = await CreateSut().SyncAsync(7, AdminId);
+
+        // Assert
+        result.Message.Should().Be("Temporada sincronizada desde calendario ESPN. 17 jornadas, 163 partidos.");
+    }
+
+    [Fact]
     public async Task SyncAsync_IrregularCalendar_AppendsWarningToMessage()
     {
         // Arrange

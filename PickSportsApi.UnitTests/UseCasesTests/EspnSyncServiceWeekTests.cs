@@ -391,6 +391,184 @@ public class EspnSyncServiceWeekTests
             !l.IsSuccess && l.HttpStatusCode == 500 && l.EndpointTested.Contains("dates=2027&limit=1000"))), Times.Once);
     }
 
+    // ── SPEC-035 (R1): partidos nuevos frente a actualizados ──────────────────
+
+    [Fact]
+    public async Task SyncWeekAsync_GameAlreadyStored_CountsAsUpdatedNotNew()
+    {
+        // Arrange: el partido ya existe en la jornada y ESPN lo devuelve.
+        Arrange(LigaMx(), Jornada5());
+        var stored = WeekMatch("g1", "2027-01-09T03:00Z");
+        SetWeekMatches(stored);
+        var service = CreateService(_ => Ok(Scoreboard(Game("g1", "2027-01-09T03:00Z"))));
+
+        // Act
+        var result = await service.SyncWeekAsync(WeekId);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        result.MatchesUpserted.Should().Be(0);
+        result.MatchesUpdated.Should().Be(1);
+        _uow.Verify(u => u.Matches.UpdateAsync(stored), Times.Once);
+    }
+
+    [Fact]
+    public async Task SyncWeekAsync_NewAndStoredGames_SplitIntoInsertedAndUpdated()
+    {
+        // Arrange: g1 ya existe; g2 es nuevo.
+        Arrange(LigaMx(), Jornada5());
+        SetWeekMatches(WeekMatch("g1", "2027-01-09T03:00Z"));
+        _uow.Setup(u => u.Matches.GetByEspnGameIdAsync("g2")).ReturnsAsync((Match?)null);
+        var service = CreateService(_ => Ok(Scoreboard(
+            Game("g1", "2027-01-09T03:00Z"), Game("g2", "2027-01-10T03:00Z"))));
+
+        // Act
+        var result = await service.SyncWeekAsync(WeekId);
+
+        // Assert
+        result.MatchesUpserted.Should().Be(1);
+        result.MatchesUpdated.Should().Be(1);
+        _uow.Verify(u => u.Matches.InsertAsync(It.Is<Match>(m => m.EspnGameId == "g2")), Times.Once);
+    }
+
+    [Fact]
+    public async Task ImportManualJsonAsync_GameAlreadyStored_CountsAsUpdated()
+    {
+        // Arrange
+        Arrange(LigaMx(), Jornada5());
+        SetWeekMatches(WeekMatch("g1", "2027-01-09T03:00Z"));
+        var service = CreateService(_ => throw new InvalidOperationException("la importación no debe consultar ESPN"));
+
+        // Act
+        var result = await service.ImportManualJsonAsync(WeekId, Scoreboard(Game("g1", "2027-01-09T03:00Z")));
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        result.FallbackLevel.Should().Be("MANUAL");
+        result.MatchesUpserted.Should().Be(0);
+        result.MatchesUpdated.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task SyncWeekLiveAsync_GameAlreadyStored_CountsAsUpdated()
+    {
+        // Arrange: partido en vivo que ya está guardado.
+        Arrange(LigaMx(), Jornada5());
+        SetWeekMatches(WeekMatch("g1", "2027-01-09T03:00Z", "in"));
+        var service = CreateService(_ => Ok(Scoreboard(Game("g1", "2027-01-09T03:00Z", "in"))), new FakeClock(At("2027-01-09T03:30:00Z")));
+
+        // Act
+        var result = await service.SyncWeekLiveAsync(WeekId);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        result.MatchesUpserted.Should().Be(0);
+        result.MatchesUpdated.Should().Be(1);
+    }
+
+    // ── SPEC-035 (R3): ProviderReturnedEmpty solo con respuesta completa y sin partidos ──
+
+    [Fact]
+    public async Task SyncWeekAsync_EmptyScoreboardAnsweredOk_SetsProviderReturnedEmpty()
+    {
+        // Arrange: ESPN responde 200 sin partidos.
+        Arrange(LigaMx(), Jornada5());
+        var service = CreateService(_ => Ok(Scoreboard()));
+
+        // Act
+        var result = await service.SyncWeekAsync(WeekId);
+
+        // Assert
+        result.IsSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Be("No se encontraron partidos para esta jornada en ESPN.");
+        result.ProviderReturnedEmpty.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task SyncWeekAsync_ServerErrorWithoutGames_IsNotProviderReturnedEmpty()
+    {
+        // Arrange: un fallo HTTP no cuenta como "ESPN respondió vacío".
+        Arrange(LigaMx(), Jornada5());
+        var service = CreateService(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+
+        // Act
+        var result = await service.SyncWeekAsync(WeekId);
+
+        // Assert
+        result.IsSuccess.Should().BeFalse();
+        result.ProviderReturnedEmpty.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task SyncWeekAsync_OneMonthFailsAndTheOtherIsEmpty_IsNotProviderReturnedEmpty()
+    {
+        // Arrange: la jornada cruza enero y febrero; febrero falla y enero responde vacío.
+        var week = new Week
+        {
+            Id = WeekId, SeasonId = SeasonId, WeekNumber = 5,
+            StartDate = new DateTime(2027, 1, 30, 0, 0, 0, DateTimeKind.Utc),
+            EndDate = new DateTime(2027, 2, 6, 0, 0, 0, DateTimeKind.Utc)
+        };
+        Arrange(LigaMx(), week);
+        var service = CreateService(request => request.RequestUri!.ToString().Contains("dates=202702")
+            ? new HttpResponseMessage(HttpStatusCode.InternalServerError)
+            : Ok(Scoreboard()));
+
+        // Act
+        var result = await service.SyncWeekAsync(WeekId);
+
+        // Assert
+        _requestedUrls.Should().HaveCount(2);
+        result.ProviderReturnedEmpty.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task SyncWeekLiveAsync_EmptyScoreboardAnsweredOk_SetsProviderReturnedEmpty()
+    {
+        // Arrange: partido en la ventana en vivo y ESPN responde 200 sin partidos.
+        Arrange(LigaMx(), Jornada5());
+        SetWeekMatches(WeekMatch("g1", "2027-01-09T03:00Z"));
+        var service = CreateService(_ => Ok(Scoreboard()), new FakeClock(At("2027-01-09T02:50:00Z")));
+
+        // Act
+        var result = await service.SyncWeekLiveAsync(WeekId);
+
+        // Assert
+        result.IsSuccess.Should().BeFalse();
+        result.ProviderReturnedEmpty.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task SyncWeekLiveAsync_DayRequestFails_IsNotProviderReturnedEmpty()
+    {
+        // Arrange: la consulta del día en vivo falla con 500.
+        Arrange(LigaMx(), Jornada5());
+        SetWeekMatches(WeekMatch("g1", "2027-01-09T03:00Z"));
+        var service = CreateService(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError), new FakeClock(At("2027-01-09T02:50:00Z")));
+
+        // Act
+        var result = await service.SyncWeekLiveAsync(WeekId);
+
+        // Assert
+        result.IsSuccess.Should().BeFalse();
+        result.ProviderReturnedEmpty.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task SyncWeekAsync_GamesFound_LeavesProviderReturnedEmptyFalse()
+    {
+        // Arrange
+        Arrange(LigaMx(), Jornada5());
+        var service = CreateService(_ => Ok(Scoreboard(Game("g1", "2027-01-09T03:00Z"))));
+
+        // Act
+        var result = await service.SyncWeekAsync(WeekId);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        result.ProviderReturnedEmpty.Should().BeFalse();
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

@@ -91,7 +91,9 @@ public class BroadcastService : IBroadcastService
     {
         var response = new Response<BroadcastSyncResultDto>();
 
-        if (!await CanManageBroadcastsAsync(userId))
+        // Se rechaza antes de leer la jornada o consultar la fuente oficial
+        var permisos = await CargarPermisosAsync(userId);
+        if (!permisos.EsAdminSistema && permisos.Gestionadas.Count == 0)
         {
             response.isSuccess = false;
             response.Message   = "No tienes permisos de administrador para sincronizar canales.";
@@ -103,6 +105,13 @@ public class BroadcastService : IBroadcastService
         {
             response.isSuccess = false;
             response.Message   = "La jornada no existe.";
+            return response;
+        }
+
+        if (!PuedeGestionarLiga(permisos, league?.Id))
+        {
+            response.isSuccess = false;
+            response.Message   = "No tienes permisos de administrador para sincronizar canales.";
             return response;
         }
 
@@ -127,7 +136,9 @@ public class BroadcastService : IBroadcastService
     {
         var response = new Response<MatchBroadcastersDto>();
 
-        if (!await CanManageBroadcastsAsync(userId))
+        // Se rechaza antes de leer el partido o su liga
+        var permisos = await CargarPermisosAsync(userId);
+        if (!permisos.EsAdminSistema && permisos.Gestionadas.Count == 0)
         {
             response.isSuccess = false;
             response.Message   = "No tienes permisos de administrador para editar canales.";
@@ -139,6 +150,15 @@ public class BroadcastService : IBroadcastService
         {
             response.isSuccess = false;
             response.Message   = "El partido no existe.";
+            return response;
+        }
+
+        // La liga sale de la jornada del partido
+        var (_, liga) = await ResolveWeekAndLeagueAsync(match.WeekId);
+        if (!PuedeGestionarLiga(permisos, liga?.Id))
+        {
+            response.isSuccess = false;
+            response.Message   = "No tienes permisos de administrador para editar canales.";
             return response;
         }
 
@@ -207,15 +227,31 @@ public class BroadcastService : IBroadcastService
         return (week, league);
     }
 
-    /// <summary>ADMIN global, o OWNER/ADMIN de alguna quiniela (mismo criterio que la UI de Calendario).</summary>
-    private async Task<bool> CanManageBroadcastsAsync(int userId)
+    /// <summary>
+    /// Lee solo lo necesario para decidir permisos: si el usuario es ADMIN del sistema y las membresías
+    /// donde es OWNER o ADMIN de una quiniela (GetByUserIdAsync incluye la quiniela).
+    /// </summary>
+    private async Task<(bool EsAdminSistema, List<QuinielaMember> Gestionadas)> CargarPermisosAsync(int userId)
     {
         var user = await _unitOfWork.Users.GetAsync(userId);
-        if (string.Equals(user?.Role, "ADMIN", StringComparison.OrdinalIgnoreCase)) return true;
+        var esAdminSistema = string.Equals(user?.Role, "ADMIN", StringComparison.OrdinalIgnoreCase);
 
         var memberships = await _unitOfWork.QuinielaMembers.GetByUserIdAsync(userId);
-        return memberships.Any(m =>
+        var gestionadas = memberships.Where(m =>
             string.Equals(m.Role, "OWNER", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(m.Role, "ADMIN", StringComparison.OrdinalIgnoreCase));
+            string.Equals(m.Role, "ADMIN", StringComparison.OrdinalIgnoreCase)).ToList();
+
+        return (esAdminSistema, gestionadas);
+    }
+
+    /// <summary>
+    /// Los canales de una liga los gestiona el ADMIN del sistema o un OWNER/ADMIN de una quiniela de esa misma liga.
+    /// </summary>
+    private static bool PuedeGestionarLiga((bool EsAdminSistema, List<QuinielaMember> Gestionadas) permisos, int? leagueId)
+    {
+        if (permisos.EsAdminSistema) return true;
+        if (leagueId == null) return false;
+
+        return permisos.Gestionadas.Any(m => m.Quiniela?.LeagueId == leagueId);
     }
 }

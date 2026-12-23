@@ -1,10 +1,12 @@
 using DTO.FormField;
 using Interface.UseCases;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace WebApi.Controllers;
 
-public class FormFieldController : Controller  
+[Authorize(Roles = "ADMIN")]
+public class FormFieldController : Controller
 {
     private readonly IFormFieldApplication _FormFieldApplication;
 

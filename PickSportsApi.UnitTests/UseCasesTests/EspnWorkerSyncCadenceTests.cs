@@ -7,8 +7,12 @@ using FluentAssertions;
 using Interface.Persistence;
 using Interface.UseCases;
 using Interface.UseCases.Knockout;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using Persistence.Context;
+using Persistence.Interceptors;
+using Persistence.Repositories;
 using WebApi.BackgroundServices;
 using Xunit;
 using DbMatch = Domain.Entities.Match;
@@ -121,6 +125,33 @@ public class EspnWorkerSyncCadenceTests
         _mockWeeks.Setup(w => w.GetBySeasonIdAsync(1)).ReturnsAsync(new List<Week> { week });
         _mockMatches.Setup(m => m.GetByWeekIdAsync(100)).ReturnsAsync(() => matches);
         _mockQuinielas.Setup(q => q.GetByLeagueIdAsync(10)).ReturnsAsync(() => quinielas);
+    }
+
+    // ---------- Publicación y bloqueo en el mismo ciclo ----------
+
+    [Fact]
+    public async Task JornadaPublicadaYBloqueadaEnElMismoCiclo_ConEfReal_QuedaBloqueadaYSincronizada()
+    {
+        // Arrange: jornada en borrador cuyo primer partido ya empezó; el repositorio de jornadas es el real, sobre EF
+        ArrangeWeek(new List<DbMatch> { MakeMatch(1001, "pre", T0.AddHours(-1), T0.AddHours(-25)) }, new List<Quiniela>());
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString())
+            .Options;
+        await using var context = new ApplicationDbContext(options, new AuditableEntitySaveChangesInterceptor());
+        context.Weeks.Add(new Week { Id = 100, SeasonId = 1, WeekNumber = 1, Name = "Jornada 1", Status = "DRAFT", Active = true });
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+        _mockUow.Setup(u => u.Weeks).Returns(new WeekRepository(context));
+        _mockUow.Setup(u => u.Sports).Returns(new Mock<ISportRepository>().Object);
+
+        // Act
+        await Cycle(CreateWorker());
+
+        // Assert
+        context.ChangeTracker.Clear();
+        (await context.Weeks.SingleAsync()).Status.Should().Be("LOCKED");
+        _mockLogger.Verify(l => l.LogError(It.IsAny<string>(), It.IsAny<object[]>()), Times.Never);
+        _mockEspnSync.Verify(e => e.SyncWeekAsync(100, It.IsAny<CancellationToken>()), Times.AtLeast(2));
     }
 
     // ---------- Jornada: mantenimiento (R4) ----------
@@ -310,7 +341,7 @@ public class EspnWorkerSyncCadenceTests
 
     private void ArrangeKnockout(int leagueId, List<LiguillaNode> nodes, List<Quiniela> quinielas)
     {
-        var league = new League { Id = leagueId, Name = "NHL", KnockoutFormatCode = "NHL_BEST_OF_7", Active = true };
+        var league = new League { Id = leagueId, Name = "NHL", Code = "nhl", KnockoutFormatCode = "NHL_BEST_OF_7", Active = true };
         _mockLeagues.Setup(l => l.GetAllAsync()).ReturnsAsync(new List<League> { league });
         _mockSeasons.Setup(s => s.GetCurrentSeasonAsync(leagueId)).ReturnsAsync(new Season { Id = 70, LeagueId = leagueId, Active = true });
         _mockLiguilla.Setup(l => l.GetNodesBySeasonAsync(70, It.IsAny<CancellationToken>())).ReturnsAsync(() => nodes);
@@ -430,5 +461,170 @@ public class EspnWorkerSyncCadenceTests
         // Assert
         _mockKnockout.Verify(k => k.SyncLeagueAsync(7, It.IsAny<CancellationToken>()), Times.Once);
         _mockKnockout.Verify(k => k.SyncLeagueAsync(8, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    // ---------- Eliminatorias: cruces obsoletos (SPEC-035 R6) ----------
+
+    [Fact]
+    public async Task Eliminatorias_CruceSinResolverDe21DiasExactos_SigueSiendoProximo()
+    {
+        // Arrange: el cruce sin resolver empezó hace exactamente 21 días en el segundo intento (límite incluido).
+        var nodes = new List<LiguillaNode>
+        {
+            new() { SeasonId = 70, NodeNumber = 1, IsResolved = false, KickoffUtc = T0.AddMinutes(30).AddDays(-21) }
+        };
+        ArrangeKnockout(7, nodes, new List<Quiniela> { MakeQuiniela(70) });
+        var worker = CreateWorker();
+        await SyncKnockout(worker);
+
+        // Act
+        _clock.Advance(TimeSpan.FromMinutes(30));
+        await SyncKnockout(worker);
+
+        // Assert: aún es próximo, así que se repite a los 30 min
+        _mockKnockout.Verify(k => k.SyncLeagueAsync(7, It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task Eliminatorias_CruceSinResolverMasDe21Dias_YaNoEsProximo()
+    {
+        // Arrange: en el segundo intento el cruce sin resolver empezó hace 21 días y un segundo.
+        var nodes = new List<LiguillaNode>
+        {
+            new() { SeasonId = 70, NodeNumber = 1, IsResolved = false, KickoffUtc = T0.AddMinutes(30).AddDays(-21).AddSeconds(-1) }
+        };
+        ArrangeKnockout(7, nodes, new List<Quiniela> { MakeQuiniela(70) });
+        var worker = CreateWorker();
+        await SyncKnockout(worker);
+
+        // Act
+        _clock.Advance(TimeSpan.FromMinutes(30));
+        await SyncKnockout(worker);
+
+        // Assert: ya no cuenta como próximo, queda el intervalo de 6 h
+        _mockKnockout.Verify(k => k.SyncLeagueAsync(7, It.IsAny<CancellationToken>()), Times.Exactly(1));
+    }
+
+    // ---------- Eliminatorias: tope de sincronización (SPEC-035 R6) ----------
+
+    /// <summary>Un ESPN que no responde: la llamada espera hasta que el token se cancele.</summary>
+    private void ArrangeHangingKnockout(int leagueId) =>
+        _mockKnockout
+            .Setup(k => k.SyncLeagueAsync(leagueId, It.IsAny<CancellationToken>()))
+            .Returns<int, CancellationToken>(async (_, token) =>
+            {
+                await Task.Delay(Timeout.Infinite, token);
+                return 0;
+            });
+
+    /// <summary>Un scope nuevo que da acceso al repositorio de EspnHealthLogs del mock.</summary>
+    private Mock<IEspnHealthLogRepository> ArrangeScopedHealthLog()
+    {
+        var health = new Mock<IEspnHealthLogRepository>();
+        health.Setup(h => h.InsertAsync(It.IsAny<EspnHealthLog>())).ReturnsAsync(true);
+        _mockUow.Setup(u => u.EspnHealthLogs).Returns(health.Object);
+
+        var scope = new Mock<IServiceScope>();
+        scope.Setup(s => s.ServiceProvider).Returns(_mockServices.Object);
+        _mockScopeFactory.Setup(f => f.CreateScope()).Returns(scope.Object);
+        _mockServices.Setup(s => s.GetService(typeof(IUnitOfWork))).Returns(_mockUow.Object);
+        return health;
+    }
+
+    [Fact]
+    public async Task Eliminatorias_TopeVencido_RegistraFalloEnEspnHealthLogs()
+    {
+        // Arrange: ESPN no responde y el tope de la prueba es de 50 ms.
+        ArrangeKnockout(7, new List<LiguillaNode>(), new List<Quiniela> { MakeQuiniela(70) });
+        ArrangeHangingKnockout(7);
+        var health = ArrangeScopedHealthLog();
+        var worker = CreateWorker();
+        worker.KnockoutSyncTimeout = TimeSpan.FromMilliseconds(50);
+
+        // Act
+        await SyncKnockout(worker);
+
+        // Assert
+        health.Verify(h => h.InsertAsync(It.Is<EspnHealthLog>(l =>
+            l.EndpointTested == "eliminatorias:nhl" && l.HttpStatusCode == 0 && !l.IsSuccess
+            && l.ErrorMessage == "Tiempo agotado al sincronizar eliminatorias" && l.Active)), Times.Once);
+    }
+
+    [Fact]
+    public async Task Eliminatorias_Apagado_NoRegistraNada()
+    {
+        // Arrange: el apagado cancela la sincronización en curso; el tope no ha vencido.
+        ArrangeKnockout(7, new List<LiguillaNode>(), new List<Quiniela> { MakeQuiniela(70) });
+        using var cts = new CancellationTokenSource();
+        _mockKnockout
+            .Setup(k => k.SyncLeagueAsync(7, It.IsAny<CancellationToken>()))
+            .Returns<int, CancellationToken>(async (_, token) =>
+            {
+                cts.Cancel();
+                await Task.Delay(Timeout.Infinite, token);
+                return 0;
+            });
+        var health = ArrangeScopedHealthLog();
+        var worker = CreateWorker();
+        worker.KnockoutSyncTimeout = TimeSpan.FromMinutes(5);
+
+        // Act
+        Func<Task> act = () => worker.SyncKnockoutLeaguesAsync(_mockServices.Object, _mockUow.Object, cts.Token);
+
+        // Assert
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        health.Verify(h => h.InsertAsync(It.IsAny<EspnHealthLog>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Eliminatorias_NoSePuedeRegistrarElTope_NoImpideLaSiguienteLiga()
+    {
+        // Arrange: la liga 7 agota el tope y registrar el fallo también falla; la liga 8 debe sincronizarse igual.
+        _mockLeagues.Setup(l => l.GetAllAsync()).ReturnsAsync(new List<League>
+        {
+            new() { Id = 7, Name = "NHL", Code = "nhl", KnockoutFormatCode = "NHL_BEST_OF_7", Active = true },
+            new() { Id = 8, Name = "NFL", KnockoutFormatCode = "NFL_RESEEDED_SINGLE_GAME", Active = true }
+        });
+        _mockQuinielas.Setup(q => q.GetByLeagueIdAsync(7)).ReturnsAsync(new List<Quiniela> { MakeQuiniela(70) });
+        _mockQuinielas.Setup(q => q.GetByLeagueIdAsync(8)).ReturnsAsync(new List<Quiniela> { MakeQuiniela(80) });
+        ArrangeHangingKnockout(7);
+        _mockScopeFactory.Setup(f => f.CreateScope()).Throws(new InvalidOperationException("sin base de datos"));
+        var worker = CreateWorker();
+        worker.KnockoutSyncTimeout = TimeSpan.FromMilliseconds(50);
+
+        // Act
+        Func<Task> act = () => SyncKnockout(worker);
+
+        // Assert
+        await act.Should().NotThrowAsync();
+        _mockKnockout.Verify(k => k.SyncLeagueAsync(8, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    // ---------- Jornada: resultado vacío con ESPN respondiendo (SPEC-035 R3/R4) ----------
+
+    [Fact]
+    public async Task SyncVacioConESPNRespondiendo_EsperaElMantenimientoDe6Horas_NoLos30Min()
+    {
+        // Arrange: ESPN responde bien, pero no hay partidos para la jornada.
+        ArrangeWeek(new List<DbMatch> { MakeMatch(1001, "pre", T0.AddDays(1), T0.AddHours(-7)) }, new List<Quiniela> { MakeQuiniela(50) });
+        _mockEspnSync.Setup(e => e.SyncWeekAsync(100, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncResult(false, 0, 0, 0, "ERROR", "No se encontraron partidos para esta jornada en ESPN.", ProviderReturnedEmpty: true));
+        var worker = CreateWorker();
+        await Cycle(worker);
+
+        // Act + Assert: a los 30 min todavía no
+        _clock.Advance(TimeSpan.FromMinutes(30));
+        await Cycle(worker);
+        _mockEspnSync.Verify(e => e.SyncWeekAsync(100, It.IsAny<CancellationToken>()), Times.Exactly(1));
+
+        // A 1 s de las 6 h no
+        _clock.Advance(TimeSpan.FromHours(6) - TimeSpan.FromMinutes(30) - TimeSpan.FromSeconds(1));
+        await Cycle(worker);
+        _mockEspnSync.Verify(e => e.SyncWeekAsync(100, It.IsAny<CancellationToken>()), Times.Exactly(1));
+
+        // A las 6 h exactas sí
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        await Cycle(worker);
+        _mockEspnSync.Verify(e => e.SyncWeekAsync(100, It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 }

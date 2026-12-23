@@ -100,7 +100,7 @@ public class NotificationsController : ControllerBase
     /// <summary>
     /// POST /api/notifications/trigger-reminders
     /// Ejecuta de inmediato el ciclo de evaluación y despacho de recordatorios programados (Lunes apertura, Martes-Viernes rezagados, Días de partido).
-    /// Exclusivo para Owners y Administradores.
+    /// Exclusivo para el administrador del sistema, porque el ciclo avisa a todas las quinielas.
     /// </summary>
     [HttpPost("trigger-reminders")]
     public async Task<IActionResult> TriggerReminders([FromQuery] DateTime? simulatedUtc = null)
@@ -108,11 +108,11 @@ public class NotificationsController : ControllerBase
         var userId = GetCurrentUserId();
         if (userId <= 0) return Unauthorized();
 
-        // Validar que el usuario sea Admin u Owner
+        // Solo el ADMIN del sistema: el ciclo de recordatorios avisa a todas las quinielas
         var canManage = await _notificationsApplication.CanManageRemindersAsync(userId);
         if (!canManage)
         {
-            return StatusCode(403, new { isSuccess = false, message = "Acceso denegado: solo los propietarios (Owners) o administradores pueden detonar recordatorios." });
+            return StatusCode(403, new { isSuccess = false, message = "Acceso denegado: solo el administrador del sistema puede detonar recordatorios." });
         }
 
         var sentCount = await _reminderApplication.ProcessDailyRemindersAsync(simulatedUtc);

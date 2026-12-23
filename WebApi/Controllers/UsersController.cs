@@ -12,7 +12,7 @@ using WebApi.Helpers;
 
 namespace TimelyIO.Service.WebApi.Controllers;
 
-[Authorize]
+[Authorize(Roles = "ADMIN")]
 [Route("api/[controller]/[action]")]
 [ApiController]
 public class UsersController : Controller
@@ -26,7 +26,6 @@ public class UsersController : Controller
         _appSettings = appSettings.Value;
     }
 
-    [AllowAnonymous]
     [HttpPost]
     [ActionName("Authenticate")]
     public IActionResult Authenticate([FromBody] UserDTO usersDto)
@@ -41,7 +40,6 @@ public class UsersController : Controller
         return Ok(response);
     }
 
-    [AllowAnonymous]
     [HttpPost]
     [ActionName("Register")]
     public IActionResult Register([FromBody] UserDTO usersDto)
@@ -122,7 +120,6 @@ public class UsersController : Controller
 
     #region Metodos asincronos
 
-    [AllowAnonymous]
     [HttpPost]
     [ActionName("RegisterAsync")]
     public async Task<IActionResult> RegisterAsync([FromBody] UserDTO usersDto)

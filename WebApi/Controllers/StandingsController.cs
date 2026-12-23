@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Interface.UseCases;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using WebApi.Filters;
 
 namespace WebApi.Controllers;
 
@@ -29,6 +30,7 @@ public class StandingsController : ControllerBase
     /// Obtiene la tabla semanal con desempates en cascada y la tabla general acumulada.
     /// </summary>
     [HttpGet("{id}/standings")]
+    [RequireQuinielaMember(RouteKey = "id")]
     public async Task<IActionResult> GetStandings(int id, [FromQuery] int weekId)
     {
         if (weekId <= 0)
@@ -69,6 +71,7 @@ public class StandingsController : ControllerBase
     /// Obtiene los galardones de una jornada o la vitrina histórica si no se especifica weekId.
     /// </summary>
     [HttpGet("{id}/awards")]
+    [RequireQuinielaMember(RouteKey = "id")]
     public async Task<IActionResult> GetAwards(int id, [FromQuery] int? weekId)
     {
         var response = await _scoringApplication.GetAwardsAsync(id, weekId);

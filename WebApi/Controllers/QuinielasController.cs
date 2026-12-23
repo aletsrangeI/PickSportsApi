@@ -4,6 +4,7 @@ using DTO.Quiniela;
 using Interface.UseCases;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using WebApi.Filters;
 
 namespace WebApi.Controllers;
 
@@ -60,6 +61,7 @@ public class QuinielasController : ControllerBase
     }
 
     [HttpGet("{id}")]
+    [RequireQuinielaMember(RouteKey = "id")]
     public async Task<IActionResult> GetById(int id)
     {
         var userId = GetCurrentUserId();

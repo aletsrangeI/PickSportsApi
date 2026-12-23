@@ -129,6 +129,24 @@ public class WeeksControllerPermissionTests
     }
 
     [Fact]
+    public async Task SyncFromEspn_ConPermiso_MensajeSeparaPartidosNuevosYActualizados()
+    {
+        // Arrange (SPEC-035 R1): 4 partidos nuevos y 5 que ya existían
+        _mockSeasonAdmin.Setup(s => s.CanSyncWeekAsync(WeekId, UserId)).ReturnsAsync(true);
+        _mockEspnSync.Setup(e => e.SyncWeekAsync(WeekId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncResult(true, 1, 4, 0, "L1_CALENDAR", null, MatchesUpdated: 5));
+        var controller = CreateController(IdClaims(UserId));
+
+        // Act
+        var result = await controller.SyncFromEspn(WeekId, CancellationToken.None);
+
+        // Assert
+        var ok = result.Should().BeOfType<OkObjectResult>().Subject;
+        ok.Value.Should().BeOfType<Response<SyncResult>>()
+            .Subject.Message.Should().Be("Jornada sincronizada. 4 partidos nuevos y 5 actualizados.");
+    }
+
+    [Fact]
     public async Task SyncFromEspn_SinClaimDeUsuario_Responde401SinConsultarPermiso()
     {
         // Arrange
@@ -208,6 +226,24 @@ public class WeeksControllerPermissionTests
         // Assert
         result.Should().BeOfType<OkObjectResult>();
         _mockEspnSync.Verify(e => e.ImportManualJsonAsync(WeekId, ValidJson), Times.Once);
+    }
+
+    [Fact]
+    public async Task ImportManualJson_ConPermisoDeAdmin_MensajeSeparaPartidosNuevosYActualizados()
+    {
+        // Arrange (SPEC-035 R1): 2 partidos nuevos y 3 que ya existían
+        _mockSeasonAdmin.Setup(s => s.IsGlobalAdminAsync(UserId)).ReturnsAsync(true);
+        _mockEspnSync.Setup(e => e.ImportManualJsonAsync(WeekId, ValidJson))
+            .ReturnsAsync(new SyncResult(true, 1, 2, 0, "MANUAL", null, MatchesUpdated: 3));
+        var controller = CreateController(IdClaims(UserId));
+
+        // Act
+        var result = await controller.ImportManualJson(WeekId, new ImportJsonRequest(ValidJson));
+
+        // Assert
+        var ok = result.Should().BeOfType<OkObjectResult>().Subject;
+        ok.Value.Should().BeOfType<Response<SyncResult>>()
+            .Subject.Message.Should().Be("JSON importado. 2 partidos nuevos y 3 actualizados.");
     }
 
     [Fact]

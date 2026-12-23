@@ -132,7 +132,7 @@ public class WeeksController : ControllerBase
         return Ok(new Response<SyncResult>
         {
             isSuccess = true,
-            Message   = $"Jornada sincronizada. {result.MatchesUpserted} partidos actualizados.",
+            Message   = $"Jornada sincronizada. {result.MatchesUpserted} partidos nuevos y {result.MatchesUpdated} actualizados.",
             Data      = result
         });
     }
@@ -186,7 +186,7 @@ public class WeeksController : ControllerBase
         return Ok(new Response<SyncResult>
         {
             isSuccess = true,
-            Message   = $"JSON importado. {result.MatchesUpserted} partidos cargados.",
+            Message   = $"JSON importado. {result.MatchesUpserted} partidos nuevos y {result.MatchesUpdated} actualizados.",
             Data      = result
         });
     }

@@ -5,6 +5,7 @@ using Interface.Persistence;
 using Interface.UseCases;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using WebApi.Filters;
 
 namespace WebApi.Controllers;
 
@@ -48,6 +49,7 @@ public class ChallengesController : ControllerBase
     /// Obtiene todos los retos de la jornada (con progreso en vivo, eventos de Doble Vida y opciones ocupadas).
     /// </summary>
     [HttpGet("weeks/{weekId:int}/challenges")]
+    [RequireQuinielaMember]
     public async Task<IActionResult> GetChallengesByWeek(int quinielaId, int weekId, CancellationToken ct)
     {
         var userId = GetCurrentUserId();

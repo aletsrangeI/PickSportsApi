@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace TimelyIO.Service.WebApi.Controllers;
 
-[Authorize]
+[Authorize(Roles = "ADMIN")]
 [Route("api/[controller]")]
 [ApiController]
 public class IndiceCatalogo : Controller

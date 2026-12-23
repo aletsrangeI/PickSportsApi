@@ -243,8 +243,8 @@ public class SeasonAdminApplication : ISeasonAdminApplication
 
         var message = result.FallbackLevel switch
         {
-            "L1_CALENDAR" => $"Temporada sincronizada desde calendario ESPN. {result.WeeksSynced} jornadas, {result.MatchesUpserted} partidos.",
-            "L2_SCOREBOARD" => $"Temporada sincronizada via scoreboard (fallback L2). {result.WeeksSynced} jornadas, {result.MatchesUpserted} partidos.",
+            "L1_CALENDAR" => $"Temporada sincronizada desde calendario ESPN. {result.WeeksSynced} jornadas, {result.MatchesUpserted + result.MatchesUpdated} partidos.",
+            "L2_SCOREBOARD" => $"Temporada sincronizada via scoreboard (fallback L2). {result.WeeksSynced} jornadas, {result.MatchesUpserted + result.MatchesUpdated} partidos.",
             "L3_CONFIG" => $"Jornadas generadas por configuración (fallback L3). {result.WeeksSynced} semanas creadas sin partidos — sincroniza cada jornada manualmente.",
             _ => $"Temporada sincronizada. Nivel: {result.FallbackLevel}."
         };

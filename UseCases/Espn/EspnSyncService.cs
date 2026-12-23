@@ -178,12 +178,14 @@ public class EspnSyncService : IEspnSyncService
             return await SyncWeekGamesAsync(week!, league!, ct);
 
         var games = new List<ParsedGame>();
+        var allAnswered = true;
         foreach (var day in days)
         {
             var url = $"{PrimaryBase}/{sport}/{leagueCode}/scoreboard?dates={day}&limit={EspnEventLimit}";
             var (json, endpointUsed, httpCode, latencyMs) = await FetchWithFallbackAsync(url, ct);
             if (json == null)
             {
+                allAnswered = false;
                 await TryLogFailureAsync(url, httpCode, latencyMs);
                 continue;
             }
@@ -203,11 +205,13 @@ public class EspnSyncService : IEspnSyncService
             .Select(g => g.First())
             .ToList();
 
+        // SPEC-035 (R3): "vacío" solo si ESPN respondió a todas las consultas y ningún partido de la jornada llegó.
         if (knownGames.Count == 0)
-            return new SyncResult(false, 0, 0, 0, "ERROR", "No se encontraron partidos en vivo para esta jornada en ESPN.");
+            return new SyncResult(false, 0, 0, 0, "ERROR", "No se encontraron partidos en vivo para esta jornada en ESPN.",
+                ProviderReturnedEmpty: allAnswered);
 
-        var (upserted, teams) = await UpsertGamesAsync(knownGames, week!, league!);
-        return new SyncResult(true, 1, upserted, teams, "L1_CALENDAR", null);
+        var (upserted, updated, teams) = await UpsertGamesAsync(knownGames, week!, league!);
+        return new SyncResult(true, 1, upserted, teams, "L1_CALENDAR", null, MatchesUpdated: updated);
     }
 
     /// <summary>Validaciones comunes de SyncWeekAsync y SyncWeekLiveAsync: jornada, temporada, liga y proveedor ESPN.</summary>
@@ -236,16 +240,18 @@ public class EspnSyncService : IEspnSyncService
     private async Task<SyncResult> SyncWeekGamesAsync(Week week, League league, CancellationToken ct)
     {
         var (sport, leagueCode) = ResolveEspnPath(league);
-        var games = await FetchGamesForWeekAsync(week, sport, leagueCode, ct);
+        var (games, allAnswered) = await FetchGamesForWeekAsync(week, sport, leagueCode, ct);
         games = ExcludeLigaMxKnockout(games, league, week);
 
         if (games.Count == 0)
         {
-            return new SyncResult(false, 0, 0, 0, "ERROR", "No se encontraron partidos para esta jornada en ESPN.");
+            // SPEC-035 (R3): "vacío" solo si ESPN respondió a todas las consultas de la jornada.
+            return new SyncResult(false, 0, 0, 0, "ERROR", "No se encontraron partidos para esta jornada en ESPN.",
+                ProviderReturnedEmpty: allAnswered);
         }
 
-        var (matches, teams) = await UpsertGamesAsync(games, week, league);
-        return new SyncResult(true, 1, matches, teams, "L1_CALENDAR", null);
+        var (matches, updated, teams) = await UpsertGamesAsync(games, week, league);
+        return new SyncResult(true, 1, matches, teams, "L1_CALENDAR", null, MatchesUpdated: updated);
     }
 
     /// <summary>SPEC-033 (R-7): la liguilla de Liga MX no entra a ninguna jornada regular.</summary>
@@ -295,8 +301,8 @@ public class EspnSyncService : IEspnSyncService
             if (games.Count == 0)
                 return new SyncResult(false, 0, 0, 0, "MANUAL", "El JSON no contiene partidos válidos.");
 
-            var (matches, teams) = await UpsertGamesAsync(games, week, league);
-            return new SyncResult(true, 1, matches, teams, "MANUAL", null);
+            var (matches, updated, teams) = await UpsertGamesAsync(games, week, league);
+            return new SyncResult(true, 1, matches, teams, "MANUAL", null, MatchesUpdated: updated);
         }
         catch (Exception ex)
         {
@@ -639,7 +645,10 @@ public class EspnSyncService : IEspnSyncService
     // FETCH MATCHES FOR A SINGLE WEEK
     // ═══════════════════════════════════════════════════════════════════════════
 
-    private async Task<List<ParsedGame>> FetchGamesForWeekAsync(
+    /// <summary>
+    /// Partidos de la jornada y si ESPN respondió bien a todas sus consultas (SPEC-035 R3: sin fallos HTTP ni de red).
+    /// </summary>
+    private async Task<(List<ParsedGame> Games, bool AllAnswered)> FetchGamesForWeekAsync(
         Week week, string sport, string leagueCode, CancellationToken ct)
     {
         if (sport == "football")
@@ -649,10 +658,10 @@ public class EspnSyncService : IEspnSyncService
             if (json != null)
             {
                 await LogHealthAsync(endpointUsed, httpCode, true, null, latencyMs);
-                return _parser.ParseScoreboard(json);
+                return (_parser.ParseScoreboard(json), true);
             }
             await TryLogFailureAsync(url, httpCode, latencyMs);
-            return new List<ParsedGame>();
+            return (new List<ParsedGame>(), false);
         }
 
         // Para Soccer: consultar por mes(es) de la jornada (formato YYYYMM)
@@ -661,6 +670,7 @@ public class EspnSyncService : IEspnSyncService
         var months = m1 == m2 ? new[] { m1 } : new[] { m1, m2 };
 
         var allGames = new List<ParsedGame>();
+        var allAnswered = true;
         foreach (var m in months)
         {
             var url = $"{PrimaryBase}/{sport}/{leagueCode}/scoreboard?dates={m}&limit={EspnEventLimit}";
@@ -672,17 +682,19 @@ public class EspnSyncService : IEspnSyncService
             }
             else
             {
+                allAnswered = false;
                 await TryLogFailureAsync(url, httpCode, latencyMs);
             }
         }
 
         var minDate = week.StartDate.AddHours(-12);
         var maxDate = week.EndDate.AddHours(24);
-        return allGames
+        var games = allGames
             .Where(g => g.DateUtc >= minDate && g.DateUtc <= maxDate)
             .GroupBy(g => g.EspnGameId)
             .Select(g => g.First())
             .ToList();
+        return (games, allAnswered);
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -694,6 +706,7 @@ public class EspnSyncService : IEspnSyncService
     {
         var totalWeeks   = 0;
         var totalMatches = 0;
+        var totalUpdated = 0;
         var totalTeams   = 0;
 
         var existingWeeks = (await _unitOfWork.Weeks.GetBySeasonIdAsync(season.Id)).ToList();
@@ -763,18 +776,19 @@ public class EspnSyncService : IEspnSyncService
             }
             else
             {
-                games = await FetchGamesForWeekAsync(week, sport, leagueCode, ct);
+                (games, _) = await FetchGamesForWeekAsync(week, sport, leagueCode, ct);
             }
 
             if (games.Count > 0)
             {
-                var (m, t) = await UpsertGamesAsync(games, week, league);
+                var (m, u, t) = await UpsertGamesAsync(games, week, league);
                 totalMatches += m;
+                totalUpdated += u;
                 totalTeams   += t;
             }
         }
 
-        return new SyncResult(true, totalWeeks, totalMatches, totalTeams, fallbackLevel, null);
+        return new SyncResult(true, totalWeeks, totalMatches, totalTeams, fallbackLevel, null, MatchesUpdated: totalUpdated);
     }
 
     private async Task<(int weeksSynced, int matchesUpserted, int teamsUpserted)> UpsertWeekStubsAsync(
@@ -803,10 +817,15 @@ public class EspnSyncService : IEspnSyncService
         return (total, 0, 0);
     }
 
-    private async Task<(int matchesUpserted, int teamsUpserted)> UpsertGamesAsync(
+    /// <summary>
+    /// Inserta o actualiza los partidos. Devuelve los nuevos, los que ya existían (SPEC-035: se cuentan como actualizados)
+    /// y los equipos nuevos.
+    /// </summary>
+    private async Task<(int matchesUpserted, int matchesUpdated, int teamsUpserted)> UpsertGamesAsync(
         List<ParsedGame> games, Week week, League league)
     {
         var matchesUpserted = 0;
+        var matchesUpdated  = 0;
         var teamsUpserted   = 0;
         var isLigaMx        = BroadcastChannelCatalog.IsLigaMx(league);
 
@@ -887,6 +906,7 @@ public class EspnSyncService : IEspnSyncService
                 }
 
                 await _unitOfWork.Matches.UpdateAsync(existing);
+                matchesUpdated++;
             }
         }
 
@@ -897,7 +917,7 @@ public class EspnSyncService : IEspnSyncService
         }
 
         await _unitOfWork.Save();
-        return (matchesUpserted, teamsUpserted);
+        return (matchesUpserted, matchesUpdated, teamsUpserted);
     }
 
     private string DefaultBroadcastersFor(Team homeTeam) =>

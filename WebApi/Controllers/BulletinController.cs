@@ -3,6 +3,7 @@ using DTO.Bulletin;
 using Interface.UseCases;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using WebApi.Filters;
 
 namespace WebApi.Controllers;
 
@@ -31,6 +32,7 @@ public class BulletinController : ControllerBase
     /// retorna la última jornada calificada (SCORED) o la activa.
     /// </summary>
     [HttpGet]
+    [RequireQuinielaMember]
     public async Task<IActionResult> GetBulletin(int quinielaId, [FromQuery] int? weekId)
     {
         var response = await _bulletinApplication.GetBulletinAsync(quinielaId, weekId);

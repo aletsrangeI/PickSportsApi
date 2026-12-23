@@ -1,12 +1,14 @@
 using Interface.UseCases;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using WebApi.Filters;
 
 namespace WebApi.Controllers;
 
 [Authorize]
 [ApiController]
 [Route("api/quinielas")]
+[RequireQuinielaMember(RouteKey = "id")]
 public class ReportsController : ControllerBase
 {
     private readonly IWhatsAppReportService _reportService;

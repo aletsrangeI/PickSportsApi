@@ -31,5 +31,12 @@ public record SyncResult(
     string FallbackLevel,
     string? ErrorMessage,
     /// <summary>SPEC-033: true si alguna jornada de Liga MX no quedó completa (todos los equipos una vez).</summary>
-    bool IrregularCalendar = false
+    bool IrregularCalendar = false,
+    /// <summary>SPEC-035: partidos que ya existían y se actualizaron (no cuentan en <see cref="MatchesUpserted"/>).</summary>
+    int MatchesUpdated = 0,
+    /// <summary>
+    /// SPEC-035 (R3): true solo si ESPN respondió bien a todas las consultas de la jornada y no quedó ningún partido.
+    /// Con un fallo HTTP o de red es false.
+    /// </summary>
+    bool ProviderReturnedEmpty = false
 );

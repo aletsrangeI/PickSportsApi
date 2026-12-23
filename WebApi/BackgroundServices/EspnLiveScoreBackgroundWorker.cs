@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Common;
 using Domain.Common;
 using Domain.Entities;
@@ -6,6 +7,9 @@ using Interface.Persistence;
 using Interface.UseCases;
 using Interface.UseCases.Knockout;
 using UseCases.Scoring;
+
+// SPEC-035: las pruebas del worker asignan el tope de eliminatorias (KnockoutSyncTimeout) para simular un ESPN lento.
+[assembly: InternalsVisibleTo("PickSportsApi.UnitTests")]
 
 namespace WebApi.BackgroundServices;
 
@@ -32,6 +36,12 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
     /// <summary>Horizonte para considerar un cruce "próximo" y usar <see cref="KnockoutSyncInterval"/> (SPEC-035 R6).</summary>
     public static readonly TimeSpan KnockoutLookahead = TimeSpan.FromHours(48);
 
+    /// <summary>
+    /// Un cruce sin resolver cuya hora de inicio es anterior a ahora − 21 días ya no cuenta como próximo (SPEC-035 R6):
+    /// 21 días cubren una serie al mejor de 7. El límite exacto sigue vigente.
+    /// </summary>
+    public static readonly TimeSpan KnockoutStaleAfter = TimeSpan.FromDays(21);
+
     /// <summary>Mantenimiento de una jornada de una liga con quinielas activas: como máximo un intento cada 6 h (SPEC-035 R4).</summary>
     public static readonly TimeSpan WeekMaintenanceInterval = TimeSpan.FromHours(6);
 
@@ -41,8 +51,8 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
     /// <summary>Reintento tras un fallo de ESPN al sincronizar una jornada o unas eliminatorias (SPEC-035 R4).</summary>
     public static readonly TimeSpan WeekSyncRetryInterval = TimeSpan.FromMinutes(30);
 
-    /// <summary>Tope de espera por liga para que un ESPN lento no retrase los marcadores en vivo.</summary>
-    private static readonly TimeSpan KnockoutSyncTimeout = TimeSpan.FromMinutes(2);
+    /// <summary>Tope de espera por liga para que un ESPN lento no retrase los marcadores en vivo (SPEC-035 R6).</summary>
+    internal TimeSpan KnockoutSyncTimeout { get; set; } = TimeSpan.FromMinutes(2);
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IAppLogger<EspnLiveScoreBackgroundWorker> _logger;
@@ -147,10 +157,7 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
                     if (WasKnockoutAttemptWithin(league.Id, nowUtc, interval)) continue;
                     RecordKnockoutAttempt(league.Id, nowUtc);
 
-                    using var leagueCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    leagueCts.CancelAfter(KnockoutSyncTimeout);
-
-                    var changedNodes = await knockoutSync.SyncLeagueAsync(league.Id, leagueCts.Token);
+                    var changedNodes = await SyncKnockoutLeagueWithTimeoutAsync(knockoutSync, league, ct);
                     if (changedNodes > 0)
                         _logger.LogInformation("[EspnLiveWorker] Eliminatorias de '{0}': {1} nodos actualizados.", league.Name, changedNodes);
                 }
@@ -171,6 +178,54 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
         catch (Exception ex)
         {
             _logger.LogError("[EspnLiveWorker] Error sincronizando eliminatorias: {0}\n{1}", ex.Message, ex.StackTrace ?? "");
+        }
+    }
+
+    /// <summary>
+    /// Sincroniza las eliminatorias de una liga con el tope <see cref="KnockoutSyncTimeout"/>. Si el tope vence (y el
+    /// apagado no), registra un fallo en EspnHealthLogs (SPEC-035 R6) y devuelve 0. Un apagado se propaga sin registrar nada.
+    /// </summary>
+    private async Task<int> SyncKnockoutLeagueWithTimeoutAsync(IEspnKnockoutSyncService knockoutSync, League league, CancellationToken ct)
+    {
+        using var leagueCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        leagueCts.CancelAfter(KnockoutSyncTimeout);
+
+        try
+        {
+            return await knockoutSync.SyncLeagueAsync(league.Id, leagueCts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && leagueCts.IsCancellationRequested)
+        {
+            _logger.LogWarning("[EspnLiveWorker] Tiempo agotado sincronizando eliminatorias de '{0}'.", league.Name);
+            await RegisterKnockoutTimeoutAsync(league);
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// Registra el tope vencido en EspnHealthLogs desde un scope propio: el scope del ciclo puede tener cambios a medias.
+    /// Un fallo al registrarlo solo se anota en el log.
+    /// </summary>
+    private async Task RegisterKnockoutTimeoutAsync(League league)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+            await unitOfWork.EspnHealthLogs.InsertAsync(new EspnHealthLog
+            {
+                EndpointTested = $"eliminatorias:{league.Code}",
+                HttpStatusCode = 0,
+                IsSuccess      = false,
+                ErrorMessage   = "Tiempo agotado al sincronizar eliminatorias",
+                LatencyMs      = (int)KnockoutSyncTimeout.TotalMilliseconds,
+                CheckedAt      = DateTime.UtcNow,
+                Active         = true
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("[EspnLiveWorker] No se pudo registrar el tope de eliminatorias: {0}", ex.Message);
         }
     }
 
@@ -204,8 +259,10 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
 
         var nodes = await unitOfWork.Liguilla.GetNodesBySeasonAsync(season.Id, ct);
         var horizonUtc = nowUtc + KnockoutLookahead;
+        var staleBeforeUtc = nowUtc - KnockoutStaleAfter;
         var hasUpcomingTie = nodes is not null && nodes.Any(n =>
-            !n.IsResolved && n.KickoffUtc.HasValue && n.KickoffUtc.Value <= horizonUtc);
+            !n.IsResolved && n.KickoffUtc.HasValue
+            && n.KickoffUtc.Value <= horizonUtc && n.KickoffUtc.Value >= staleBeforeUtc);
 
         return hasUpcomingTie ? KnockoutSyncInterval : KnockoutIdleSyncInterval;
     }
@@ -266,8 +323,9 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
             throw;
         }
 
-        // Un resultado null cuenta como fallo.
-        RecordWeekSyncAttempt(week.Id, nowUtc + (result?.IsSuccess == true ? maintenanceInterval : WeekSyncRetryInterval));
+        // Un resultado null cuenta como fallo. Un resultado vacío con ESPN respondiendo bien espera el mantenimiento (SPEC-035 R3/R4).
+        var settled = result?.IsSuccess == true || result?.ProviderReturnedEmpty == true;
+        RecordWeekSyncAttempt(week.Id, nowUtc + (settled ? maintenanceInterval : WeekSyncRetryInterval));
         return true;
     }
 
@@ -517,7 +575,8 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
         _logger.LogInformation("[EspnLiveWorker] Bloqueando jornada {0} (ID={1}) por inicio de partido.", week.WeekNumber, week.Id);
         week.Status = "LOCKED";
         week.LockedAt = DateTime.UtcNow;
-        unitOfWork.Weeks.Update(week);
+        // UpdateAsync y no Update: si la jornada se acaba de publicar en este ciclo, EF ya rastrea otra instancia con el mismo Id.
+        await unitOfWork.Weeks.UpdateAsync(week);
         await unitOfWork.Save(ct);
 
         // Quinielas activas de la liga cuya temporada en juego es la de esta jornada

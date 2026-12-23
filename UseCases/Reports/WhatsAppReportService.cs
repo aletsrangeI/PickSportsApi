@@ -291,7 +291,8 @@ public class WhatsAppReportService : IWhatsAppReportService
         }
 
         var member = await _unitOfWork.QuinielaMembers.GetAsync(memberId);
-        if (member == null)
+        // Un participante de otra quiniela se trata como inexistente (no se filtran datos ajenos)
+        if (member == null || member.QuinielaId != quinielaId)
         {
             response.isSuccess = false;
             response.Message = "Participante no encontrado.";

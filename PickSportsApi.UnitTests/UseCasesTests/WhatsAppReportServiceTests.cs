@@ -20,6 +20,23 @@ public class WhatsAppReportServiceTests
     }
 
     [Fact]
+    public async Task GeneratePlayerReport_ParticipanteDeOtraQuiniela_RespondeComoInexistente()
+    {
+        // Arrange: el participante 102 pertenece a la quiniela 2, pero se consulta desde la quiniela 1
+        _mockUow.Setup(u => u.Weeks.GetAsync(10)).ReturnsAsync(new Week { Id = 10, WeekNumber = 4 });
+        _mockUow.Setup(u => u.QuinielaMembers.GetAsync(102))
+            .ReturnsAsync(new QuinielaMember { Id = 102, QuinielaId = 2, Alias = "Fer" });
+
+        // Act
+        var result = await _service.GeneratePlayerReportAsync(1, 10, 102);
+
+        // Assert
+        Assert.False(result.isSuccess);
+        Assert.Equal("Participante no encontrado.", result.Message);
+        _mockUow.Verify(u => u.Matches.GetByWeekIdAsync(It.IsAny<int>()), Times.Never);
+    }
+
+    [Fact]
     public async Task GenerateReminderReport_FormateaMensajeConEmojisYFaltantes()
     {
         // GIVEN: Quiniela con jornada y miembros que deben picks

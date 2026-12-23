@@ -194,7 +194,10 @@ public class BroadcastServiceTests
     {
         // Arrange
         _mockUsers.Setup(u => u.GetAsync(2)).ReturnsAsync(new User { Id = 2, Role = "USER" });
-        _mockMembers.Setup(m => m.GetByUserIdAsync(2)).ReturnsAsync(new List<QuinielaMember> { new() { Role = "OWNER" } });
+        _mockMembers.Setup(m => m.GetByUserIdAsync(2)).ReturnsAsync(new List<QuinielaMember>
+        {
+            new() { Role = "OWNER", Quiniela = new Quiniela { Id = 9, LeagueId = 1 } }
+        });
         var match = CreateMatch(10, "GDL", "AME", "[\"ViX Premium\"]", BroadcastChannelCatalog.SourceManual);
         _mockMatches.Setup(m => m.GetByIdWithTeamsAsync(10)).ReturnsAsync(match);
 
@@ -205,6 +208,80 @@ public class BroadcastServiceTests
         response.isSuccess.Should().BeTrue();
         response.Data.Broadcasters.Should().Equal("Amazon Prime Video");
         match.BroadcastersSource.Should().Be(BroadcastChannelCatalog.SourceRule);
+    }
+
+    [Fact]
+    public async Task SyncWeekBroadcastersAsync_OwnerDeOtraLiga_RechazaSinConsultarFuente()
+    {
+        // Arrange: gestiona una quiniela de la liga 2, no de la liga de la jornada (1)
+        _mockUsers.Setup(u => u.GetAsync(4)).ReturnsAsync(new User { Id = 4, Role = "USER" });
+        _mockMembers.Setup(m => m.GetByUserIdAsync(4)).ReturnsAsync(new List<QuinielaMember>
+        {
+            new() { Role = "OWNER", Quiniela = new Quiniela { Id = 8, LeagueId = 2 } }
+        });
+
+        // Act
+        var response = await CreateService().SyncWeekBroadcastersAsync(WeekId, 4);
+
+        // Assert
+        response.isSuccess.Should().BeFalse();
+        response.Message.Should().Be("No tienes permisos de administrador para sincronizar canales.");
+        _mockScraper.Verify(s => s.FetchCurrentWeekAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SyncWeekBroadcastersAsync_AdminDeQuinielaDeLaLiga_Permite()
+    {
+        // Arrange
+        _mockUsers.Setup(u => u.GetAsync(5)).ReturnsAsync(new User { Id = 5, Role = "USER" });
+        _mockMembers.Setup(m => m.GetByUserIdAsync(5)).ReturnsAsync(new List<QuinielaMember>
+        {
+            new() { Role = "ADMIN", Quiniela = new Quiniela { Id = 9, LeagueId = 1 } }
+        });
+        SetupMatches();
+        SetupScraper();
+
+        // Act
+        var response = await CreateService().SyncWeekBroadcastersAsync(WeekId, 5);
+
+        // Assert
+        response.isSuccess.Should().BeTrue();
+        _mockScraper.Verify(s => s.FetchCurrentWeekAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task UpdateMatchBroadcastersAsync_OwnerDeOtraLiga_RechazaSinGuardar()
+    {
+        // Arrange: el partido es de la liga 1; el usuario solo gestiona la liga 2
+        _mockUsers.Setup(u => u.GetAsync(6)).ReturnsAsync(new User { Id = 6, Role = "USER" });
+        _mockMembers.Setup(m => m.GetByUserIdAsync(6)).ReturnsAsync(new List<QuinielaMember>
+        {
+            new() { Role = "OWNER", Quiniela = new Quiniela { Id = 8, LeagueId = 2 } }
+        });
+        var match = CreateMatch(10, "GDL", "AME");
+        _mockMatches.Setup(m => m.GetByIdWithTeamsAsync(10)).ReturnsAsync(match);
+
+        // Act
+        var response = await CreateService().UpdateMatchBroadcastersAsync(10, new List<string> { "TUDN" }, 6);
+
+        // Assert
+        response.isSuccess.Should().BeFalse();
+        response.Message.Should().Be("No tienes permisos de administrador para editar canales.");
+        _mockMatches.Verify(m => m.UpdateAsync(It.IsAny<DbMatch>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SyncWeekBroadcastersAsync_AdminGlobalJornadaInexistente_ConservaMensaje()
+    {
+        // Arrange
+        _mockUsers.Setup(u => u.GetAsync(1)).ReturnsAsync(new User { Id = 1, Role = "ADMIN" });
+
+        // Act
+        var response = await CreateService().SyncWeekBroadcastersAsync(999, 1);
+
+        // Assert
+        response.isSuccess.Should().BeFalse();
+        response.Message.Should().Be("La jornada no existe.");
     }
 
     [Fact]

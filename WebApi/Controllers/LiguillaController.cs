@@ -36,6 +36,13 @@ public class LiguillaController : ControllerBase
         return int.TryParse(claim, out var id) ? id : 0;
     }
 
+    /// <summary>Indica si el rol del token es ADMIN del sistema.</summary>
+    private bool EsAdminDelSistema()
+    {
+        var role = User.FindFirst(ClaimTypes.Role)?.Value;
+        return string.Equals(role, "ADMIN", StringComparison.OrdinalIgnoreCase);
+    }
+
     private async Task<bool> IsUserAdminAsync(int quinielaId)
     {
         var role = User.FindFirst(ClaimTypes.Role)?.Value;
@@ -198,12 +205,13 @@ public class LiguillaController : ControllerBase
     /// <summary>
     /// POST /api/quinielas/{quinielaId}/liguilla/admin/resolve-node
     /// Dictamina al ganador oficial de una serie tras concluir el partido de vuelta.
-    /// Solo permitido para administradores.
+    /// Los nodos pertenecen a la temporada (compartidos entre quinielas), por lo que solo
+    /// puede resolverlos el ADMIN del sistema según el rol del token.
     /// </summary>
     [HttpPost("admin/resolve-node")]
     public async Task<IActionResult> ResolveNode(int quinielaId, [FromBody] ResolveLiguillaNodeRequestDto dto)
     {
-        if (!await IsUserAdminAsync(quinielaId))
+        if (!EsAdminDelSistema())
             return Forbid();
 
         try
