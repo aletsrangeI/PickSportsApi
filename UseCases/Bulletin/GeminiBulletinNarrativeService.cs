@@ -210,11 +210,11 @@ public class GeminiBulletinNarrativeService : IBulletinNarrativeService
         if (ctx.Podium.Any())
         {
             var p1 = ctx.Podium[0];
-            sb.AppendLine($"- 1er Lugar / MVP: {p1.Alias} con {p1.Hits} aciertos ({p1.AccuracyPct}%), {p1.UpsetHits} sorpresas y {p1.Humillaciones} humillaciones.");
+            sb.AppendLine($"- 1er Lugar / MVP: {p1.Alias} con {ScoreFragment(p1.Hits, p1.CardPoints)} ({p1.AccuracyPct}%), {p1.UpsetHits} sorpresas y {p1.Humillaciones} humillaciones.");
             if (ctx.Podium.Count > 1)
             {
                 var p2 = ctx.Podium[1];
-                sb.AppendLine($"- 2do Lugar: {p2.Alias} con {p2.Hits} aciertos.");
+                sb.AppendLine($"- 2do Lugar: {p2.Alias} con {ScoreFragment(p2.Hits, p2.CardPoints)}.");
             }
         }
 
@@ -351,10 +351,18 @@ public class GeminiBulletinNarrativeService : IBulletinNarrativeService
         return sb.ToString();
     }
 
+    /// <summary>
+    /// «3 aciertos» si la jornada no tiene puntos de cartas; «3 aciertos y +1 de cartas» si los tiene (SPEC-032, entrega 2).
+    /// </summary>
+    private static string ScoreFragment(int hits, int cardPoints) =>
+        cardPoints == 0 ? $"{hits} aciertos" : $"{hits} aciertos y {cardPoints:+0;-0} de cartas";
+
     public static BulletinNarrativeResultDto GenerateProceduralChronicle(BulletinNarrativeContextDto ctx, string modelLabel)
     {
         var mvpAlias = ctx.Podium.FirstOrDefault()?.Alias ?? "El puntero";
-        var mvpHits = ctx.Podium.FirstOrDefault()?.Hits ?? 0;
+        var mvpScore = ctx.Podium.Count > 0
+            ? ScoreFragment(ctx.Podium[0].Hits, ctx.Podium[0].CardPoints)
+            : ScoreFragment(0, 0);
         var accuracy = ctx.CommunityAccuracyPct;
         var label = WeekLabelOf(ctx);
         var article = Week.ArticleFor(label);
@@ -403,7 +411,7 @@ public class GeminiBulletinNarrativeService : IBulletinNarrativeService
         sbBody.AppendLine();
 
         // Párrafo 3: El MVP y las sorpresas
-        sbBody.AppendLine($"En medio de la batalla, el gran vencedor fue **{mvpAlias}**, alzándose con el trofeo de **MVP de la jornada** con una cosecha de **{mvpHits} aciertos**.");
+        sbBody.AppendLine($"En medio de la batalla, el gran vencedor fue **{mvpAlias}**, alzándose con el trofeo de **MVP de la jornada** con una cosecha de **{mvpScore}**.");
         if (ctx.SurpriseKing.Any())
         {
             var sk = ctx.SurpriseKing[0];

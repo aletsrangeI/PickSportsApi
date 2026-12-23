@@ -76,6 +76,7 @@ public class ApplicationDbContext : DbContext
     // SPEC-032: cartas coleccionables
     public DbSet<CardPack> CardPacks { get; set; }
     public DbSet<MemberCard> MemberCards { get; set; }
+    public DbSet<CardUse> CardUses { get; set; }
     public DbSet<CardImage> CardImages { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)

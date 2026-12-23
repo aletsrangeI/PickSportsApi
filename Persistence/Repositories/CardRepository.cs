@@ -11,7 +11,8 @@ public class CardRepository : GenericRepository<CardPack>, ICardRepository
 
     /// <summary>
     /// Una sola consulta traducible a SQL: jornadas LOCKED o SCORED de la temporada, hasta maxWeekNumber, con al
-    /// menos un partido activo, donde cada partido activo tiene pick manual del miembro y aún no hay sobre.
+    /// menos un partido activo, donde cada partido activo tiene pick manual del miembro o una carta «comodin»
+    /// activa sobre ese partido, y aún no hay sobre WEEK.
     /// </summary>
     public async Task<IReadOnlyList<int>> GetWeekIdsEarningPackAsync(
         int quinielaId, int memberId, int seasonId, int maxWeekNumber, CancellationToken ct = default)
@@ -23,8 +24,35 @@ public class CardRepository : GenericRepository<CardPack>, ICardRepository
                 && w.WeekNumber <= maxWeekNumber
                 && w.Matches.Any(m => m.Active)
                 && !w.Matches.Any(m => m.Active
-                    && !m.Picks.Any(p => p.QuinielaId == quinielaId && p.MemberId == memberId && !p.IsAutoFilled))
-                && !_dbSet.Any(c => c.QuinielaId == quinielaId && c.MemberId == memberId && c.WeekId == w.Id))
+                    && !m.Picks.Any(p => p.QuinielaId == quinielaId && p.MemberId == memberId && !p.IsAutoFilled)
+                    && !_context.CardUses.Any(u => u.Active
+                        && u.QuinielaId == quinielaId && u.MemberId == memberId
+                        && u.EffectKey == "comodin" && u.MatchId == m.Id))
+                && !_dbSet.Any(c => c.QuinielaId == quinielaId && c.MemberId == memberId && c.WeekId == w.Id
+                    && c.Kind == CardPack.KindWeek))
+            .OrderBy(w => w.WeekNumber)
+            .Select(w => w.Id)
+            .ToListAsync(ct);
+    }
+
+    /// <summary>
+    /// Jornadas SCORED de la temporada donde el miembro tiene una carta «mvp» activa y el galardón MVP de la
+    /// quiniela, y aún no tiene sobre MVP. Por WeekNumber.
+    /// </summary>
+    public async Task<IReadOnlyList<int>> GetWeekIdsEarningMvpPackAsync(
+        int quinielaId, int memberId, int seasonId, CancellationToken ct = default)
+    {
+        return await _context.Weeks.AsNoTracking()
+            .Where(w => w.Active
+                && w.SeasonId == seasonId
+                && w.Status == "SCORED"
+                && _context.CardUses.Any(u => u.Active
+                    && u.QuinielaId == quinielaId && u.MemberId == memberId
+                    && u.WeekId == w.Id && u.EffectKey == "mvp")
+                && w.WeeklyAwards.Any(a => a.AwardType == "MVP"
+                    && a.QuinielaId == quinielaId && a.MemberId == memberId)
+                && !_dbSet.Any(c => c.QuinielaId == quinielaId && c.MemberId == memberId && c.WeekId == w.Id
+                    && c.Kind == CardPack.KindMvp))
             .OrderBy(w => w.WeekNumber)
             .Select(w => w.Id)
             .ToListAsync(ct);

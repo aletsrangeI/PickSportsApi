@@ -33,12 +33,15 @@ public class CardDto
     public string Name { get; set; } = null!;
     /// <summary>COMMON, FULL_ART, SPECIAL_ILLUSTRATION, MEGA o GOLD.</summary>
     public string Rarity { get; set; } = null!;
+    public string EffectKey { get; set; } = null!;
     public string EffectName { get; set; } = null!;
     public string EffectText { get; set; } = null!;
     public string Flavor { get; set; } = null!;
     public string? Shout { get; set; }
     /// <summary>Copias del usuario.</summary>
     public int Copies { get; set; }
+    /// <summary>Copias del usuario que ya usó.</summary>
+    public int UsedCopies { get; set; }
     public bool HasImage { get; set; }
     public string? ImageCredit { get; set; }
     /// <summary>Solo en cartas comunes: otros miembros con una versión más rara que la mejor del usuario.</summary>

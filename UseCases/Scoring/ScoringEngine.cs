@@ -199,7 +199,8 @@ public class ScoringEngine
         IEnumerable<Pick> weekPicks,
         IEnumerable<Match> weekMatches,
         bool includeHeat = false,
-        bool includeTitle = false)
+        bool includeTitle = false,
+        IReadOnlyDictionary<int, int>? cardPointsByMember = null)
     {
         // SPEC-013: includeHeat llena MemberStandingDto.Heat (racha visual). Con false no cambia nada.
         var weekMatchesList = weekMatches.ToList();
@@ -244,6 +245,7 @@ public class ScoringEngine
                 DisplayName = member.User?.DisplayName ?? member.Alias,
                 AvatarUrl = member.User?.AvatarUrl,
                 Hits = hits,
+                CardPoints = cardPointsByMember?.GetValueOrDefault(member.Id) ?? 0,
                 TotalPicks = totalPicks,
                 AccuracyPct = accuracy,
                 UpsetHits = upsetHits,
@@ -257,9 +259,9 @@ public class ScoringEngine
             });
         }
 
-        // Ordenamiento en cascada estricto (favorece manual sobre autollenado en empate)
+        // Ordenamiento en cascada estricto (favorece manual sobre autollenado en empate). SPEC-032: primero Points (aciertos + cartas).
         var sorted = standings
-            .OrderByDescending(s => s.Hits)
+            .OrderByDescending(s => s.Points)
             .ThenByDescending(s => s.UpsetHits)
             .ThenBy(s => s.Humillaciones)
             .ThenBy(s => isAllAutoByMember.GetValueOrDefault(s.MemberId, false))
@@ -313,7 +315,8 @@ public class ScoringEngine
         int seasonId,
         int uptoWeekNumber,
         IEnumerable<WeeklyAward>? awards = null,
-        bool includeTitle = false)
+        bool includeTitle = false,
+        IReadOnlyCollection<Interface.Persistence.CardPointEntry>? cardPoints = null)
     {
         var memberList = members.ToList();
         var seasonPicks = allPicks
@@ -323,12 +326,12 @@ public class ScoringEngine
             .Where(a => a.AwardType == "MVP" && a.Week != null && a.Week.SeasonId == seasonId)
             .ToList();
 
-        var sortedGeneral = BuildGeneralTable(memberList, seasonPicks, seasonMvps, uptoWeekNumber, includeTitle);
+        var sortedGeneral = BuildGeneralTable(memberList, seasonPicks, seasonMvps, uptoWeekNumber, includeTitle, cardPoints);
 
         // Sin resultados de jornadas anteriores no hay subidas ni bajadas que mostrar: PreviousRank y RankDelta quedan en null.
         if (uptoWeekNumber > 1 && seasonPicks.Any(p => p.Match.Week.WeekNumber < uptoWeekNumber))
         {
-            var previousRanks = BuildGeneralTable(memberList, seasonPicks, seasonMvps, uptoWeekNumber - 1)
+            var previousRanks = BuildGeneralTable(memberList, seasonPicks, seasonMvps, uptoWeekNumber - 1, false, cardPoints)
                 .ToDictionary(s => s.MemberId, s => s.Rank);
             foreach (var standing in sortedGeneral)
             {
@@ -354,7 +357,8 @@ public class ScoringEngine
         int seasonId,
         int uptoWeekNumber,
         IEnumerable<WeeklyAward>? awards = null,
-        bool includeTitle = false)
+        bool includeTitle = false,
+        IReadOnlyCollection<Interface.Persistence.CardPointEntry>? cardPoints = null)
     {
         var memberList = members.ToList();
         var seasonPicks = allPicks
@@ -364,7 +368,7 @@ public class ScoringEngine
             .Where(a => a.AwardType == "MVP" && a.Week != null && a.Week.SeasonId == seasonId)
             .ToList();
 
-        var rows = BuildGeneralRows(memberList, seasonPicks, seasonMvps, uptoWeekNumber, includeTitle);
+        var rows = BuildGeneralRows(memberList, seasonPicks, seasonMvps, uptoWeekNumber, includeTitle, cardPoints);
         var result = new List<MemberStandingDto>();
         var previousPlace = 0;
         for (var i = 0; i < rows.Count; i++)
@@ -382,7 +386,7 @@ public class ScoringEngine
         (MemberStandingDto Standing, int MvpCount, int[] HitsByRecentWeek) a,
         (MemberStandingDto Standing, int MvpCount, int[] HitsByRecentWeek) b)
     {
-        return a.Standing.Hits == b.Standing.Hits
+        return a.Standing.Points == b.Standing.Points
                && a.Standing.UpsetHits == b.Standing.UpsetHits
                && a.Standing.Humillaciones == b.Standing.Humillaciones
                && a.MvpCount == b.MvpCount
@@ -394,9 +398,10 @@ public class ScoringEngine
         List<Pick> seasonPicks,
         List<WeeklyAward> seasonMvps,
         int uptoWeekNumber,
-        bool includeTitle = false)
+        bool includeTitle = false,
+        IReadOnlyCollection<Interface.Persistence.CardPointEntry>? cardPoints = null)
     {
-        var sorted = BuildGeneralRows(members, seasonPicks, seasonMvps, uptoWeekNumber, includeTitle)
+        var sorted = BuildGeneralRows(members, seasonPicks, seasonMvps, uptoWeekNumber, includeTitle, cardPoints)
             .Select(r => r.Standing)
             .ToList();
 
@@ -413,12 +418,19 @@ public class ScoringEngine
         List<Pick> seasonPicks,
         List<WeeklyAward> seasonMvps,
         int uptoWeekNumber,
-        bool includeTitle = false)
+        bool includeTitle = false,
+        IReadOnlyCollection<Interface.Persistence.CardPointEntry>? cardPoints = null)
     {
         var picksByMember = seasonPicks
             .Where(p => p.Match.Week.WeekNumber <= uptoWeekNumber)
             .GroupBy(p => p.MemberId)
             .ToDictionary(g => g.Key, g => g.ToList());
+
+        // SPEC-032: solo cuentan los puntos de cartas de jornadas hasta uptoWeekNumber (inclusive).
+        var cardPointsByMember = (cardPoints ?? Array.Empty<Interface.Persistence.CardPointEntry>())
+            .Where(e => e.WeekNumber <= uptoWeekNumber)
+            .GroupBy(e => e.MemberId)
+            .ToDictionary(g => g.Key, g => g.Sum(e => e.Points));
 
         var mvpCountByMember = seasonMvps
             .Where(a => a.Week.WeekNumber <= uptoWeekNumber)
@@ -452,6 +464,7 @@ public class ScoringEngine
                 DisplayName = m.User?.DisplayName ?? m.Alias,
                 AvatarUrl = m.User?.AvatarUrl,
                 Hits = totalHits,
+                CardPoints = cardPointsByMember.GetValueOrDefault(m.Id),
                 TotalPicks = totalPicks,
                 AccuracyPct = acc,
                 UpsetHits = mHistorical.Count(p => p.IsUpsetHit),
@@ -465,7 +478,7 @@ public class ScoringEngine
         }
 
         return rows
-            .OrderByDescending(r => r.Standing.Hits)
+            .OrderByDescending(r => r.Standing.Points)
             .ThenByDescending(r => r.Standing.UpsetHits)
             .ThenBy(r => r.Standing.Humillaciones)
             .ThenByDescending(r => r.MvpCount)
@@ -513,9 +526,9 @@ public class ScoringEngine
         var picksList = weekPicks.ToList();
         var matchesById = weekMatches.ToDictionary(m => m.Id);
 
-        // 1. MVP: El 1er lugar de la jornada (siempre que tenga al menos 1 acierto)
+        // 1. MVP: El 1er lugar de la jornada (siempre que tenga al menos 1 punto: aciertos más cartas, SPEC-032)
         var top = sortedWeeklyStandings.First();
-        if (top.Hits > 0)
+        if (top.Points > 0)
         {
             awards.Add(new WeeklyAward
             {
@@ -523,9 +536,11 @@ public class ScoringEngine
                 WeekId = weekId,
                 MemberId = top.MemberId,
                 AwardType = "MVP",
-                AwardValue1 = top.Hits.ToString(),
+                AwardValue1 = top.Points.ToString(),
                 AwardValue2 = $"{top.AccuracyPct}%",
-                Notes = $"Líder semanal con {top.Hits} aciertos de {top.TotalPicks} pronósticos ({top.AccuracyPct}%)"
+                Notes = top.CardPoints == 0
+                    ? $"Líder semanal con {top.Hits} aciertos de {top.TotalPicks} pronósticos ({top.AccuracyPct}%)"
+                    : $"Líder semanal con {top.Hits} aciertos y {top.CardPoints:+0;-0} de cartas ({top.AccuracyPct}%)"
             });
         }
 

@@ -11,13 +11,18 @@ public interface ICardRepository : IGenericRepository<CardPack>
     /// <summary>
     /// Jornadas de la temporada, bloqueadas o calificadas (LOCKED o SCORED) y con WeekNumber menor o igual a
     /// maxWeekNumber, donde el miembro tiene pick manual (IsAutoFilled = false) en todos los partidos activos
-    /// (al menos uno) y todavía no tiene sobre. Ordenadas por WeekNumber.
+    /// (al menos uno) y todavía no tiene sobre WEEK. El partido reservado con «comodin» cuenta como llenado. Ordenadas por WeekNumber.
     /// </summary>
     Task<IReadOnlyList<int>> GetWeekIdsEarningPackAsync(int quinielaId, int memberId, int seasonId, int maxWeekNumber, CancellationToken ct = default);
 
     /// <summary>
+    /// Jornadas SCORED de la temporada donde el miembro usó «mvp», tiene el galardón MVP y aún no tiene sobre MVP.
+    /// </summary>
+    Task<IReadOnlyList<int>> GetWeekIdsEarningMvpPackAsync(int quinielaId, int memberId, int seasonId, CancellationToken ct = default);
+
+    /// <summary>
     /// Inserta un sobre. Devuelve false, sin lanzar y sin dejar la entidad rastreada, si otra petición ya lo creó
-    /// (índice único QuinielaId, MemberId, WeekId).
+    /// (índice único QuinielaId, MemberId, WeekId, Kind).
     /// </summary>
     Task<bool> TryAddPackAsync(CardPack pack, CancellationToken ct = default);
 

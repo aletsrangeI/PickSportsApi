@@ -87,6 +87,13 @@ namespace Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasDefaultValue("WEEK");
+
                     b.Property<DateTime?>("LastModified")
                         .HasColumnType("timestamp without time zone");
 
@@ -117,10 +124,90 @@ namespace Persistence.Migrations
 
                     b.HasIndex("WeekId");
 
-                    b.HasIndex("QuinielaId", "MemberId", "WeekId")
+                    b.HasIndex("QuinielaId", "MemberId", "WeekId", "Kind")
                         .IsUnique();
 
                     b.ToTable("CardPacks", (string)null);
+                });
+
+            modelBuilder.Entity("Domain.Entities.CardUse", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime>("Created")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("EffectKey")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<int>("GapAtUse")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("InfoJson")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("LastModified")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("LastModifiedBy")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int?>("MatchId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MemberCardId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MemberId")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("Points")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("QuinielaId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SelectionJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("UsedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("WeekId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MatchId");
+
+                    b.HasIndex("MemberCardId")
+                        .IsUnique();
+
+                    b.HasIndex("MemberId");
+
+                    b.HasIndex("WeekId");
+
+                    b.HasIndex("QuinielaId", "WeekId");
+
+                    b.HasIndex("QuinielaId", "MemberId", "WeekId")
+                        .IsUnique();
+
+                    b.ToTable("CardUses", (string)null);
                 });
 
             modelBuilder.Entity("Domain.Entities.Catalogo", b =>
@@ -3042,6 +3129,46 @@ namespace Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Member");
+
+                    b.Navigation("Quiniela");
+
+                    b.Navigation("Week");
+                });
+
+            modelBuilder.Entity("Domain.Entities.CardUse", b =>
+                {
+                    b.HasOne("Domain.Entities.Match", null)
+                        .WithMany()
+                        .HasForeignKey("MatchId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Domain.Entities.MemberCard", "MemberCard")
+                        .WithMany()
+                        .HasForeignKey("MemberCardId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Domain.Entities.QuinielaMember", "Member")
+                        .WithMany()
+                        .HasForeignKey("MemberId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Domain.Entities.Quiniela", "Quiniela")
+                        .WithMany()
+                        .HasForeignKey("QuinielaId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Domain.Entities.Week", "Week")
+                        .WithMany()
+                        .HasForeignKey("WeekId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Member");
+
+                    b.Navigation("MemberCard");
 
                     b.Navigation("Quiniela");
 

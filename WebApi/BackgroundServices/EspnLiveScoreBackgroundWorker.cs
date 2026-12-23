@@ -1024,13 +1024,16 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
 
             var medals = new[] { "🥇", "🥈", "🥉" };
             var parts = general
-                .Where(s => s.Hits > 0)
+                .Where(s => s.Points > 0)
                 .OrderBy(s => s.Rank)
                 .Take(3)
                 .Select((s, i) =>
                 {
                     var name = !string.IsNullOrWhiteSpace(s.DisplayName) ? s.DisplayName : s.Alias;
-                    return $"{medals[i]} {name} ({s.Hits} aciertos)";
+                    // SPEC-032: sin cartas se mantiene el texto de siempre; con cartas, los puntos totales.
+                    return s.CardPoints == 0
+                        ? $"{medals[i]} {name} ({s.Hits} aciertos)"
+                        : $"{medals[i]} {name} ({s.Points} puntos)";
                 })
                 .ToList();
 

@@ -57,7 +57,7 @@ public class CardApplication : ICardApplication
         dto.Packs = packs
             .OrderBy(p => p.OpenedAt != null)
             .ThenByDescending(p => p.Week.WeekNumber)
-            .Select(p => new CardPackDto { Id = p.Id, WeekId = p.WeekId, WeekName = p.Week.DisplayName, OpenedAt = p.OpenedAt })
+            .Select(p => new CardPackDto { Id = p.Id, WeekId = p.WeekId, WeekName = PackWeekName(p), OpenedAt = p.OpenedAt })
             .ToList();
         dto.Cards = CardCatalog.All.Select(d => ToCardDto(d, snapshot)).ToList();
         dto.Collectors = BuildCollectors(snapshot);
@@ -157,7 +157,9 @@ public class CardApplication : ICardApplication
         return content == null ? null : new CardImageDto(content.ContentType, content.Data);
     }
 
-    /// <summary>Gana los sobres de las jornadas llenas a mano que aún no tienen sobre.</summary>
+    /// <summary>
+    /// Gana los sobres de las jornadas llenas a mano que aún no tienen sobre (WEEK) y los de «Figura de la jornada» (MVP).
+    /// </summary>
     private async Task EarnPacksAsync(int quinielaId, int seasonId, int membershipId, int weeksCount, CancellationToken ct)
     {
         var weekIds = await _unitOfWork.Cards.GetWeekIdsEarningPackAsync(quinielaId, membershipId, seasonId, weeksCount, ct);
@@ -169,6 +171,22 @@ public class CardApplication : ICardApplication
                 MemberId = membershipId,
                 WeekId = weekId,
                 SetCode = CardCatalog.SetCode,
+                Kind = CardPack.KindWeek,
+                Active = true
+            }, ct);
+        }
+
+        var mvpWeekIds = await _unitOfWork.Cards.GetWeekIdsEarningMvpPackAsync(quinielaId, membershipId, seasonId, ct)
+                         ?? Array.Empty<int>();
+        foreach (var weekId in mvpWeekIds)
+        {
+            await _unitOfWork.Cards.TryAddPackAsync(new CardPack
+            {
+                QuinielaId = quinielaId,
+                MemberId = membershipId,
+                WeekId = weekId,
+                SetCode = CardCatalog.SetCode,
+                Kind = CardPack.KindMvp,
                 Active = true
             }, ct);
         }
@@ -181,7 +199,14 @@ public class CardApplication : ICardApplication
             .ToList();
         var copies = await _unitOfWork.Cards.GetQuinielaCardsAsync(quinielaId, ct);
         var images = await _unitOfWork.Cards.GetImageInfosAsync(ct);
-        return new AlbumSnapshot(membershipId, members, copies, images);
+
+        // SPEC-032 entrega 2: copias ya usadas (CardUse activo). Sin repositorio de usos, ninguna está usada.
+        var usedCopyIds = _unitOfWork.CardUses == null
+            ? Enumerable.Empty<int>()
+            : (await _unitOfWork.CardUses.GetMemberUsesAsync(quinielaId, membershipId, ct) ?? Array.Empty<CardUse>())
+                .Select(u => u.MemberCardId);
+
+        return new AlbumSnapshot(membershipId, members, copies, images, usedCopyIds);
     }
 
     private async Task<League?> LoadLeagueAsync(Quiniela quiniela) =>
@@ -196,12 +221,20 @@ public class CardApplication : ICardApplication
         return user?.Role == "ADMIN";
     }
 
-    private static bool IsEligible(Quiniela quiniela, League? league) =>
+    /// <summary>Quiniela que puede usar cartas: deportiva, Liga MX y con temporada. Lo comparten las cartas de SPEC-032.</summary>
+    internal static bool IsEligible(Quiniela quiniela, League? league) =>
         quiniela.QuinielaType == QuinielaType.Sports
         && quiniela.SeasonId != null
         && league?.Code == CardCatalog.LeagueCode;
 
-    private static bool IsOpen(Quiniela quiniela) => quiniela.IsActive && quiniela.ArchivedAt == null;
+    /// <summary>Quiniela activa y sin archivar.</summary>
+    internal static bool IsOpen(Quiniela quiniela) => quiniela.IsActive && quiniela.ArchivedAt == null;
+
+    /// <summary>Nombre del sobre: los de «Figura de la jornada» llevan el premio en el nombre.</summary>
+    private static string PackWeekName(CardPack pack) =>
+        pack.Kind == CardPack.KindMvp
+            ? $"Figura de la jornada · {pack.Week.DisplayName}"
+            : pack.Week.DisplayName;
 
     private static CardAlbumDto NewAlbum(bool eligible, bool canManage) => new()
     {
@@ -216,7 +249,7 @@ public class CardApplication : ICardApplication
     private static OpenedPackDto BuildOpenedPack(CardPack pack, AlbumSnapshot snapshot, IEnumerable<MemberCard> cards) => new()
     {
         PackId = pack.Id,
-        WeekName = pack.Week.DisplayName,
+        WeekName = PackWeekName(pack),
         Cards = cards
             .OrderBy(c => c.Slot)
             .Select(c => new OpenedCardDto
@@ -239,11 +272,14 @@ public class CardApplication : ICardApplication
             BaseNumber = def.BaseNumber,
             Name = def.Name,
             Rarity = CardCatalog.RarityCode(def.Rarity),
+            EffectKey = def.EffectKey,
             EffectName = effect.Name,
             EffectText = effect.Text,
             Flavor = def.Flavor,
             Shout = def.Shout,
             Copies = snapshot.CopiesOf(snapshot.UserMemberId).Count(c => c.CardNumber == def.Number),
+            UsedCopies = snapshot.CopiesOf(snapshot.UserMemberId)
+                .Count(c => c.CardNumber == def.Number && snapshot.IsUsed(c)),
             HasImage = image != null,
             ImageCredit = image == null ? null : CreditOf(image),
             RarerHolders = def.Rarity == CardRarity.Common
@@ -333,12 +369,14 @@ public class CardApplication : ICardApplication
     {
         private readonly Dictionary<int, List<MemberCard>> _copiesByMember;
         private readonly Dictionary<int, CardImageInfo> _imagesByNumber;
+        private readonly HashSet<int> _usedCopyIds;
 
         public AlbumSnapshot(
             int userMemberId,
             IReadOnlyList<QuinielaMember> activeMembers,
             IEnumerable<MemberCard> copies,
-            IEnumerable<CardImageInfo> images)
+            IEnumerable<CardImageInfo> images,
+            IEnumerable<int> usedCopyIds)
         {
             UserMemberId = userMemberId;
             ActiveMembers = activeMembers;
@@ -346,6 +384,7 @@ public class CardApplication : ICardApplication
                 .GroupBy(c => c.MemberId)
                 .ToDictionary(g => g.Key, g => g.ToList());
             _imagesByNumber = images.ToDictionary(i => i.CardNumber);
+            _usedCopyIds = usedCopyIds.ToHashSet();
         }
 
         public int UserMemberId { get; }
@@ -354,6 +393,9 @@ public class CardApplication : ICardApplication
 
         public IReadOnlyList<MemberCard> CopiesOf(int memberId) =>
             _copiesByMember.TryGetValue(memberId, out var copies) ? copies : new List<MemberCard>();
+
+        /// <summary>La copia tiene un uso activo de «Cartas» (entrega 2).</summary>
+        public bool IsUsed(MemberCard copy) => _usedCopyIds.Contains(copy.Id);
 
         public void Add(IEnumerable<MemberCard> cards)
         {

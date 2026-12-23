@@ -11,6 +11,8 @@ public class PodiumMemberDto
     public string? DisplayName { get; set; }
     public string? AvatarUrl { get; set; }
     public int Hits { get; set; }
+    /// <summary>SPEC-032: puntos de cartas de la jornada (0 si no hay cartas).</summary>
+    public int CardPoints { get; set; }
     public int TotalPicks { get; set; }
     public decimal AccuracyPct { get; set; }
     public int UpsetHits { get; set; }

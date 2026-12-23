@@ -93,6 +93,8 @@ public static class ConfigureServices
         services.AddSingleton<UseCases.Cards.CardPackEngine>();
         services.AddSingleton<ICardRandom, UseCases.Cards.CryptoCardRandom>();
         services.AddScoped<ICardApplication, UseCases.Cards.CardApplication>();
+        services.AddScoped<UseCases.Cards.CardInfoService>();
+        services.AddScoped<ICardPlayApplication, UseCases.Cards.CardPlayApplication>();
 
         // SPEC-028: proveedor PandaScore (esports de League of Legends).
         // Las opciones se arman a mano porque esta capa no recibe IConfiguration.

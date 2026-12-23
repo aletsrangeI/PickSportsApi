@@ -45,6 +45,7 @@ public class UnitOfWork : IUnitOfWork
         QuinielaNotificationSettings = new QuinielaNotificationSettingRepository(_dbContext);
         NotificationInbox = new NotificationInboxRepository(_dbContext);
         Cards = new CardRepository(_dbContext);
+        CardUses = new CardUseRepository(_dbContext);
     }
 
     public IUserRepository Users { get; }
@@ -86,6 +87,7 @@ public class UnitOfWork : IUnitOfWork
 
     // SPEC-032: cartas coleccionables
     public ICardRepository Cards { get; }
+    public ICardUseRepository CardUses { get; }
 
     private Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? _currentTransaction;
 

@@ -10,7 +10,7 @@ public enum CardRarity
     Gold = 4
 }
 
-/// <summary>Efecto impreso en la carta. En la entrega 1 solo se lee; su uso llega en la entrega 2.</summary>
+/// <summary>Efecto impreso en la carta. Sus condiciones de uso están en CardEffectRules.</summary>
 public sealed record CardEffect(string Key, string Name, string Text);
 
 /// <summary>
@@ -54,7 +54,7 @@ public static class CardCatalog
         new("dobleop", "Dos camisetas", "Elige dos resultados en un mismo partido."),
         new("local", "Afición local", "Tu pick por el local también gana si hay empate."),
         new("parejo", "Ni tú ni yo", "En un partido, elige «no gana el local»."),
-        new("liguilla", "Modo Liguilla", "A 12 o más del líder, acertar el partido estelar vale 2."),
+        new("liguilla", "Modo Liguilla", "A 12 o más del líder, elige tu partido estelar: si aciertas, vale 2."),
         new("mvp", "Figura de la jornada", "Si ganas la jornada, te llevas un sobre extra."),
         new("remontada", "La remontada", "Si mejoras tu jornada anterior por 3 aciertos, sumas 1."),
         new("capitan", "Gafete de capitán", "Elige tu equipo: si lo pusiste y gana, vale 2."),

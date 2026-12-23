@@ -42,6 +42,7 @@ public interface IUnitOfWork : IDisposable
 
     // SPEC-032: cartas coleccionables
     ICardRepository Cards { get; }
+    ICardUseRepository CardUses { get; }
 
     // Custom Events
     ICustomEventRepository CustomEvents { get; }

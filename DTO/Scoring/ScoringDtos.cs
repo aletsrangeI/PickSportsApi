@@ -11,6 +11,10 @@ public class MemberStandingDto
     public string? DisplayName { get; set; }
     public string? AvatarUrl { get; set; }
     public int Hits { get; set; }
+    /// <summary>SPEC-032: puntos ganados o perdidos con cartas. Solo se suman en la tabla general y la de la jornada.</summary>
+    public int CardPoints { get; set; }
+    /// <summary>Aciertos más puntos de cartas: es lo que ordena la tabla.</summary>
+    public int Points => Hits + CardPoints;
     public int TotalPicks { get; set; }
     public decimal AccuracyPct { get; set; }
     public int UpsetHits { get; set; }

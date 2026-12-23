@@ -4,6 +4,7 @@ using Common;
 using DTO.Scoring;
 using Interface.Persistence;
 using Interface.UseCases;
+using UseCases.Cards;
 using UseCases.Scoring;
 
 namespace UseCases.Reports;
@@ -146,7 +147,9 @@ public class WhatsAppReportService : IWhatsAppReportService
         var members = (await _unitOfWork.QuinielaMembers.GetMembersAsync(quinielaId)).ToList();
         var weekPicks = (await _unitOfWork.Picks.GetAllPicksForWeekAsync(quinielaId, weekId)).ToList();
 
-        var weeklyStandings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches);
+        // SPEC-032, entrega 2: puntos de cartas de la jornada (ya calificados).
+        var cardEntries = await CardPoints.LoadSeasonAsync(_unitOfWork, quinielaId, week.SeasonId);
+        var weeklyStandings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches, cardPointsByMember: CardPoints.ForWeek(cardEntries, week.WeekNumber));
         var finishedMatches = matches.Where(m => string.Equals(m.StatusState, "post", StringComparison.OrdinalIgnoreCase)).ToList();
 
         // Esports (PandaScore): marcadores = mapas ganados; sin goleadas, 0-0 ni empates.
@@ -181,7 +184,9 @@ public class WhatsAppReportService : IWhatsAppReportService
             if (p.UpsetHits > 0) extra += " 🔮";
             if (p.Humillaciones > 0 && !isEsports) extra += " 🤡";
 
-            sb.AppendLine($"{medal} *{rank}. {p.Alias}* - {p.Hits} aciertos ({p.AccuracyPct}%){extra}");
+            // SPEC-032: con cartas, « - 5 aciertos +1 de cartas (55.6%)».
+            string aciertos = p.CardPoints == 0 ? $"{p.Hits} aciertos" : $"{p.Hits} aciertos {p.CardPoints:+0;-0} de cartas";
+            sb.AppendLine($"{medal} *{rank}. {p.Alias}* - {aciertos} ({p.AccuracyPct}%){extra}");
         }
 
         // Galardones
@@ -195,7 +200,7 @@ public class WhatsAppReportService : IWhatsAppReportService
             return "Nadie";
         }
 
-        string mvp = weeklyStandings.Any() && weeklyStandings[0].Hits > 0 ? weeklyStandings[0].Alias : "Nadie";
+        string mvp = weeklyStandings.Any() && weeklyStandings[0].Points > 0 ? weeklyStandings[0].Alias : "Nadie";
         string reyesSorpresa = GetWinners(s => s.UpsetHits);
         string humillados = GetWinners(s => s.Humillaciones);
         string dormidos = GetWinners(s => s.Somniferos);

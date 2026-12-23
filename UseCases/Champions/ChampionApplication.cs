@@ -6,6 +6,7 @@ using DTO.Champions;
 using DTO.Scoring;
 using Interface.Persistence;
 using Interface.UseCases;
+using UseCases.Cards;
 using UseCases.Duels;
 using UseCases.Scoring;
 
@@ -84,7 +85,7 @@ public class ChampionApplication : IChampionApplication
             {
                 var general = await LoadGeneralStandingsAsync(quiniela.Id, season.Id);
                 var championStanding = general?.Standings.FirstOrDefault();
-                if (general != null && championStanding != null && championStanding.Hits > 0)
+                if (general != null && championStanding != null && championStanding.Points > 0)
                 {
                     dto.QuinielaPodium = BuildQuinielaPodium(general);
                     var cup = await GetChampionCupAsync(quiniela.Id, season.Id);
@@ -149,7 +150,7 @@ public class ChampionApplication : IChampionApplication
 
         var general = await LoadGeneralStandingsAsync(quinielaId, seasonId);
         var championStanding = general?.Standings.FirstOrDefault();
-        if (general == null || championStanding == null || championStanding.Hits == 0) return;
+        if (general == null || championStanding == null || championStanding.Points == 0) return;
 
         var champion = general.Members.FirstOrDefault(m => m.Id == championStanding.MemberId);
         if (champion == null) return;
@@ -161,8 +162,12 @@ public class ChampionApplication : IChampionApplication
             quinielaId, seasonId, QuinielaChampionKind, champion.Id);
         if (announcement == null) return;
 
+        // SPEC-032, entrega 2: con puntos de cartas el aviso cuenta puntos; sin cartas, el texto de siempre.
+        var championScore = championStanding.CardPoints != 0
+            ? $"{championStanding.Points} puntos"
+            : $"{championStanding.Hits} aciertos";
         var generalContent = BuildContent(
-            $"¡Tenemos campeón de {quiniela.Name}! {champion.Alias} gana la temporada con {championStanding.Hits} aciertos.",
+            $"¡Tenemos campeón de {quiniela.Name}! {champion.Alias} gana la temporada con {championScore}.",
             QuinielaChampionKind, quinielaId, seasonId, champion.Id);
         var championContent = BuildContent(
             $"¡Campeón de {quiniela.Name}! Tu carta ya está en el Salón de Campeones.",
@@ -324,7 +329,7 @@ public class ChampionApplication : IChampionApplication
         var general = await LoadGeneralStandingsAsync(quinielaId, season.Id);
         var championStanding = general?.Standings.FirstOrDefault();
         var champion = general?.Members.FirstOrDefault(m => m.Id == championStanding?.MemberId);
-        if (general == null || championStanding == null || championStanding.Hits == 0 || champion == null || champion.UserId != userId)
+        if (general == null || championStanding == null || championStanding.Points == 0 || champion == null || champion.UserId != userId)
             return Fail("Solo el campeón puede editar la copa.");
 
         var cupName = NormalizeText(request.CupName);
@@ -418,8 +423,10 @@ public class ChampionApplication : IChampionApplication
                 .DefaultIfEmpty(0)
                 .Max();
 
+        // SPEC-032, entrega 2: los puntos de cartas cuentan para el campeón (Points = aciertos + cartas).
+        var cardEntries = await CardPoints.LoadSeasonAsync(_unitOfWork, quinielaId, seasonId);
         var standings = _scoringEngine.CalculateGeneralStandingsWithTies(
-            members, allPicks, seasonId, uptoWeekNumber, awards);
+            members, allPicks, seasonId, uptoWeekNumber, awards, cardPoints: cardEntries);
         return new GeneralSeasonData(members, allPicks, awards, standings);
     }
 
@@ -455,7 +462,7 @@ public class ChampionApplication : IChampionApplication
                 Alias = member?.Alias ?? standing.Alias,
                 DisplayName = member?.User?.DisplayName,
                 AvatarUrl = member?.User?.AvatarUrl,
-                Points = standing.Hits,
+                Points = standing.Points,
                 Hits = standing.Hits
             });
         }
@@ -525,7 +532,7 @@ public class ChampionApplication : IChampionApplication
         var weeklyWins = data.Awards.Count(a =>
             a.AwardType == "MVP" && a.Week?.SeasonId == season.Id && a.MemberId == champion.MemberId);
         var second = data.Standings.Count > 1 ? data.Standings[1] : null;
-        var lead = second == null ? 0 : champion.Hits - second.Hits;
+        var lead = second == null ? 0 : champion.Points - second.Points;
 
         return new ChampionCardDto
         {
@@ -534,7 +541,7 @@ public class ChampionApplication : IChampionApplication
             Alias = member?.Alias ?? champion.Alias,
             DisplayName = member?.User?.DisplayName,
             AvatarUrl = member?.User?.AvatarUrl,
-            Points = champion.Hits,
+            Points = champion.Points,
             TotalHits = champion.Hits,
             TotalUpsets = champion.UpsetHits,
             WeeklyWins = weeklyWins,

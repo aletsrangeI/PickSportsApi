@@ -11,9 +11,10 @@ public class CardPackConfiguration : IEntityTypeConfiguration<CardPack>
         builder.ToTable("CardPacks");
         builder.HasKey(p => p.Id);
         builder.Property(p => p.SetCode).HasMaxLength(20).IsRequired();
+        builder.Property(p => p.Kind).HasMaxLength(10).HasDefaultValue(CardPack.KindWeek).IsRequired();
 
-        // Un sobre por jornada y miembro: la garantía real contra dobles sobres.
-        builder.HasIndex(p => new { p.QuinielaId, p.MemberId, p.WeekId }).IsUnique();
+        // Un sobre por jornada, miembro y tipo: la garantía real contra dobles sobres (WEEK y MVP conviven).
+        builder.HasIndex(p => new { p.QuinielaId, p.MemberId, p.WeekId, p.Kind }).IsUnique();
 
         builder.HasOne(p => p.Quiniela)
             .WithMany()

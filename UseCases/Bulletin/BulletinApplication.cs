@@ -5,6 +5,7 @@ using DTO.Challenges;
 using DTO.Scoring;
 using Interface.Persistence;
 using Interface.UseCases;
+using UseCases.Cards;
 using UseCases.Scoring;
 
 namespace UseCases.Bulletin;
@@ -87,9 +88,11 @@ public class BulletinApplication : IBulletinApplication
 
         var allPicks = (await _unitOfWork.Picks.GetAllPicksForQuinielaAsync(quinielaId)).ToList();
 
-        var standings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches);
+        // SPEC-032, entrega 2: puntos de cartas ya calificados de la temporada (semanal = los de esta jornada).
+        var cardEntries = await CardPoints.LoadSeasonAsync(_unitOfWork, quinielaId, week.SeasonId);
+        var standings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches, cardPointsByMember: CardPoints.ForWeek(cardEntries, week.WeekNumber));
         var allAwards = await _unitOfWork.WeeklyAwards.GetAllAwardsForQuinielaAsync(quinielaId);
-        var generalStandings = _scoringEngine.CalculateGeneralStandings(members, allPicks, week.SeasonId, week.WeekNumber, allAwards);
+        var generalStandings = _scoringEngine.CalculateGeneralStandings(members, allPicks, week.SeasonId, week.WeekNumber, allAwards, cardPoints: cardEntries);
         var podium = BuildPodium(standings);
         var awards = BuildAwards(quinielaId, week.Id, standings, matches, weekPicks);
         var radar = BuildRadar(generalStandings, standings, week.WeekNumber > 1);
@@ -298,9 +301,11 @@ public class BulletinApplication : IBulletinApplication
         var weekPicks = (await _unitOfWork.Picks.GetAllPicksForWeekAsync(quinielaId, week.Id)).ToList();
         var allPicks = (await _unitOfWork.Picks.GetAllPicksForQuinielaAsync(quinielaId)).ToList();
 
-        var standings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches);
+        // SPEC-032, entrega 2: puntos de cartas ya calificados de la temporada (semanal = los de esta jornada).
+        var cardEntries = await CardPoints.LoadSeasonAsync(_unitOfWork, quinielaId, week.SeasonId);
+        var standings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches, cardPointsByMember: CardPoints.ForWeek(cardEntries, week.WeekNumber));
         var allAwards = await _unitOfWork.WeeklyAwards.GetAllAwardsForQuinielaAsync(quinielaId);
-        var generalStandings = _scoringEngine.CalculateGeneralStandings(members, allPicks, week.SeasonId, week.WeekNumber, allAwards);
+        var generalStandings = _scoringEngine.CalculateGeneralStandings(members, allPicks, week.SeasonId, week.WeekNumber, allAwards, cardPoints: cardEntries);
         var podium = BuildPodium(standings);
         var awards = BuildAwards(quinielaId, week.Id, standings, matches, weekPicks);
         var radar = BuildRadar(generalStandings, standings, week.WeekNumber > 1);
@@ -441,8 +446,12 @@ public class BulletinApplication : IBulletinApplication
                     var champion = members.FirstOrDefault(m => m.Id == quinielaChampion.ChampionMemberId);
                     if (champion != null)
                     {
-                        var championHits = generalStandings.FirstOrDefault(s => s.MemberId == champion.Id)?.Hits ?? 0;
-                        notices.Add($"¡Tenemos campeón de {quiniela.Name}! {champion.Alias} gana la temporada con {championHits} aciertos.");
+                        // SPEC-032, entrega 2: con puntos de cartas el aviso cuenta puntos; sin cartas, el texto de siempre.
+                        var championStanding = generalStandings.FirstOrDefault(s => s.MemberId == champion.Id);
+                        var championScore = (championStanding?.CardPoints ?? 0) != 0
+                            ? $"{championStanding!.Points} puntos"
+                            : $"{championStanding?.Hits ?? 0} aciertos";
+                        notices.Add($"¡Tenemos campeón de {quiniela.Name}! {champion.Alias} gana la temporada con {championScore}.");
                     }
                 }
             }
@@ -583,6 +592,7 @@ public class BulletinApplication : IBulletinApplication
                 DisplayName = s.DisplayName,
                 AvatarUrl = s.AvatarUrl,
                 Hits = s.Hits,
+                CardPoints = s.CardPoints,
                 TotalPicks = s.TotalPicks,
                 AccuracyPct = s.AccuracyPct,
                 UpsetHits = s.UpsetHits,

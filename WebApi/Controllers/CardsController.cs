@@ -13,10 +13,12 @@ namespace WebApi.Controllers;
 public class CardsController : ControllerBase
 {
     private readonly ICardApplication _cardApplication;
+    private readonly ICardPlayApplication _cardPlayApplication;
 
-    public CardsController(ICardApplication cardApplication)
+    public CardsController(ICardApplication cardApplication, ICardPlayApplication cardPlayApplication)
     {
         _cardApplication = cardApplication;
+        _cardPlayApplication = cardPlayApplication;
     }
 
     private int GetCurrentUserId()
@@ -57,6 +59,43 @@ public class CardsController : ControllerBase
         if (userId <= 0) return Unauthorized();
 
         var response = await _cardApplication.SetEnabledAsync(quinielaId, userId, request.Enabled);
+        if (!response.isSuccess) return BadRequest(response);
+
+        return Ok(response);
+    }
+
+    /// <summary>SPEC-032 entrega 2: qué puede jugar el usuario en la jornada (la vigente si weekId no viene) y las cartas visibles de todos.</summary>
+    [HttpGet("quinielas/{quinielaId:int}/cards/play")]
+    public async Task<IActionResult> GetCardPlayState(int quinielaId, [FromQuery] int? weekId)
+    {
+        var userId = GetCurrentUserId();
+        if (userId <= 0) return Unauthorized();
+
+        var response = await _cardPlayApplication.GetStateAsync(quinielaId, weekId, userId);
+        if (!response.isSuccess) return BadRequest(response);
+
+        return Ok(response);
+    }
+
+    [HttpPost("quinielas/{quinielaId:int}/cards/uses")]
+    public async Task<IActionResult> UseCard(int quinielaId, [FromBody] UseCardRequestDto request)
+    {
+        var userId = GetCurrentUserId();
+        if (userId <= 0) return Unauthorized();
+
+        var response = await _cardPlayApplication.UseAsync(quinielaId, userId, request);
+        if (!response.isSuccess) return BadRequest(response);
+
+        return Ok(response);
+    }
+
+    [HttpPut("quinielas/{quinielaId:int}/cards/uses/{useId:int}/pick")]
+    public async Task<IActionResult> ChooseReservedPick(int quinielaId, int useId, [FromBody] ChooseReservedPickDto request)
+    {
+        var userId = GetCurrentUserId();
+        if (userId <= 0) return Unauthorized();
+
+        var response = await _cardPlayApplication.ChooseReservedPickAsync(quinielaId, userId, useId, request.PickAbbr);
         if (!response.isSuccess) return BadRequest(response);
 
         return Ok(response);

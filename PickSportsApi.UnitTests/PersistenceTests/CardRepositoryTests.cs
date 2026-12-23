@@ -70,12 +70,36 @@ public class CardRepositoryTests : IDisposable
         return week;
     }
 
-    private async Task<CardPack> AddPackAsync(Week week, int member = Member)
+    private async Task<CardPack> AddPackAsync(Week week, int member = Member, string kind = CardPack.KindWeek)
     {
-        var pack = new CardPack { QuinielaId = Quiniela, MemberId = member, WeekId = week.Id, SetCode = "LMX1", Active = true };
+        var pack = new CardPack
+        {
+            QuinielaId = Quiniela, MemberId = member, WeekId = week.Id, SetCode = "LMX1", Kind = kind, Active = true
+        };
         _context.CardPacks.Add(pack);
         await _context.SaveChangesAsync();
         return pack;
+    }
+
+    private async Task<CardUse> AddUseAsync(Week week, string effectKey, int? matchId = null, int member = Member, bool active = true)
+    {
+        var use = new CardUse
+        {
+            QuinielaId = Quiniela, MemberId = member, WeekId = week.Id, MemberCardId = 1, EffectKey = effectKey,
+            MatchId = matchId, SelectionJson = "[]", UsedAtUtc = DateTime.UtcNow, Active = active
+        };
+        _context.CardUses.Add(use);
+        await _context.SaveChangesAsync();
+        return use;
+    }
+
+    private async Task AddAwardAsync(Week week, string awardType = "MVP", int member = Member)
+    {
+        _context.WeeklyAwards.Add(new WeeklyAward
+        {
+            QuinielaId = Quiniela, WeekId = week.Id, MemberId = member, AwardType = awardType, AwardValue1 = "1", Active = true
+        });
+        await _context.SaveChangesAsync();
     }
 
     private static List<MemberCard> FiveCards(int quinielaId = Quiniela, int member = Member) =>
@@ -259,6 +283,294 @@ public class CardRepositoryTests : IDisposable
         ids.Should().BeEmpty();
     }
 
+    // ---------- Comodín y tipo de sobre ----------
+
+    [Fact]
+    public async Task GetWeekIdsEarningPack_ComodinSobrePartidoSinPick_CuentaComoLlenado()
+    {
+        // Arrange: un partido con pick manual y otro sin pick pero con «comodin» activo
+        var week = await AddWeekAsync(1);
+        var conPick = await AddMatchAsync(week);
+        await AddPickAsync(conPick);
+        var reservado = await AddMatchAsync(week);
+        await AddUseAsync(week, "comodin", matchId: reservado.Id);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningPackAsync(Quiniela, Member, Season, MaxWeek);
+
+        // Assert
+        ids.Should().Equal(week.Id);
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningPack_ComodinDadoDeBaja_NoCuentaComoLlenado()
+    {
+        // Arrange
+        var week = await AddWeekAsync(1);
+        var conPick = await AddMatchAsync(week);
+        await AddPickAsync(conPick);
+        var reservado = await AddMatchAsync(week);
+        await AddUseAsync(week, "comodin", matchId: reservado.Id, active: false);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningPackAsync(Quiniela, Member, Season, MaxWeek);
+
+        // Assert
+        ids.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningPack_ComodinDeOtroMiembro_NoCuenta()
+    {
+        // Arrange
+        var week = await AddWeekAsync(1);
+        var conPick = await AddMatchAsync(week);
+        await AddPickAsync(conPick);
+        var reservado = await AddMatchAsync(week);
+        await AddUseAsync(week, "comodin", matchId: reservado.Id, member: Member + 1);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningPackAsync(Quiniela, Member, Season, MaxWeek);
+
+        // Assert
+        ids.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningPack_OtroEfectoEnElPartido_NoCuenta()
+    {
+        // Arrange: el partido sin pick tiene una carta «var», no «comodin»
+        var week = await AddWeekAsync(1);
+        var conPick = await AddMatchAsync(week);
+        await AddPickAsync(conPick);
+        var sinPick = await AddMatchAsync(week);
+        await AddUseAsync(week, "var", matchId: sinPick.Id);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningPackAsync(Quiniela, Member, Season, MaxWeek);
+
+        // Assert
+        ids.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningPack_ComodinDeOtroPartido_NoCuentaElPartidoSinPick()
+    {
+        // Arrange: el «comodin» apunta a otro partido; el que no tiene pick queda vacío
+        var week = await AddWeekAsync(1);
+        var conPick = await AddMatchAsync(week);
+        await AddPickAsync(conPick);
+        await AddMatchAsync(week);
+        await AddUseAsync(week, "comodin", matchId: conPick.Id);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningPackAsync(Quiniela, Member, Season, MaxWeek);
+
+        // Assert
+        ids.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningPack_SobreMvpNoBloqueaSobreSemanal()
+    {
+        // Arrange: jornada llena con sobre MVP ya dado, pero sin sobre WEEK
+        var week = await AddCompleteWeekAsync(1, status: "SCORED");
+        await AddPackAsync(week, kind: CardPack.KindMvp);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningPackAsync(Quiniela, Member, Season, MaxWeek);
+
+        // Assert
+        ids.Should().Equal(week.Id);
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningPack_SobreSemanalYaDado_NoSeRepiteAunqueHayaMvp()
+    {
+        // Arrange
+        var week = await AddCompleteWeekAsync(1, status: "SCORED");
+        await AddPackAsync(week, kind: CardPack.KindWeek);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningPackAsync(Quiniela, Member, Season, MaxWeek);
+
+        // Assert
+        ids.Should().BeEmpty();
+    }
+
+    // ---------- Sobre MVP («Figura de la jornada») ----------
+
+    [Fact]
+    public async Task GetWeekIdsEarningMvpPack_UsoMvpYGalardonMvp_GanaSobre()
+    {
+        // Arrange
+        var week = await AddWeekAsync(1, status: "SCORED");
+        await AddUseAsync(week, "mvp");
+        await AddAwardAsync(week);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningMvpPackAsync(Quiniela, Member, Season);
+
+        // Assert
+        ids.Should().Equal(week.Id);
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningMvpPack_SinUsoMvp_NoGanaSobre()
+    {
+        // Arrange: galardón MVP, pero el miembro no usó «mvp»
+        var week = await AddWeekAsync(1, status: "SCORED");
+        await AddUseAsync(week, "var", matchId: null);
+        await AddAwardAsync(week);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningMvpPackAsync(Quiniela, Member, Season);
+
+        // Assert
+        ids.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningMvpPack_UsoMvpDadoDeBaja_NoGanaSobre()
+    {
+        // Arrange
+        var week = await AddWeekAsync(1, status: "SCORED");
+        await AddUseAsync(week, "mvp", active: false);
+        await AddAwardAsync(week);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningMvpPackAsync(Quiniela, Member, Season);
+
+        // Assert
+        ids.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningMvpPack_UsoMvpDeOtroMiembro_NoGanaSobre()
+    {
+        // Arrange: el uso «mvp» es de otro miembro y el galardón también
+        var week = await AddWeekAsync(1, status: "SCORED");
+        await AddUseAsync(week, "mvp", member: Member + 1);
+        await AddAwardAsync(week, member: Member + 1);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningMvpPackAsync(Quiniela, Member, Season);
+
+        // Assert
+        ids.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningMvpPack_GalardonDeOtroTipo_NoGanaSobre()
+    {
+        // Arrange: uso «mvp» y galardón distinto de MVP
+        var week = await AddWeekAsync(1, status: "SCORED");
+        await AddUseAsync(week, "mvp");
+        await AddAwardAsync(week, awardType: "REY_SORPRESAS");
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningMvpPackAsync(Quiniela, Member, Season);
+
+        // Assert
+        ids.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningMvpPack_GalardonDeOtroMiembro_NoGanaSobre()
+    {
+        // Arrange: el galardón MVP es de otro miembro
+        var week = await AddWeekAsync(1, status: "SCORED");
+        await AddUseAsync(week, "mvp");
+        await AddAwardAsync(week, member: Member + 1);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningMvpPackAsync(Quiniela, Member, Season);
+
+        // Assert
+        ids.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningMvpPack_JornadaNoCalificada_NoGanaSobre()
+    {
+        // Arrange: la jornada sigue LOCKED
+        var week = await AddWeekAsync(1, status: "LOCKED");
+        await AddUseAsync(week, "mvp");
+        await AddAwardAsync(week);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningMvpPackAsync(Quiniela, Member, Season);
+
+        // Assert
+        ids.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningMvpPack_YaTieneSobreMvp_NoSeRepite()
+    {
+        // Arrange
+        var week = await AddWeekAsync(1, status: "SCORED");
+        await AddUseAsync(week, "mvp");
+        await AddAwardAsync(week);
+        await AddPackAsync(week, kind: CardPack.KindMvp);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningMvpPackAsync(Quiniela, Member, Season);
+
+        // Assert
+        ids.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningMvpPack_SobreSemanalNoImpideElMvp()
+    {
+        // Arrange: ya tiene el sobre WEEK de la jornada; el MVP es otro sobre
+        var week = await AddWeekAsync(1, status: "SCORED");
+        await AddUseAsync(week, "mvp");
+        await AddAwardAsync(week);
+        await AddPackAsync(week, kind: CardPack.KindWeek);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningMvpPackAsync(Quiniela, Member, Season);
+
+        // Assert
+        ids.Should().Equal(week.Id);
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningMvpPack_JornadaDeOtraTemporada_NoGanaSobre()
+    {
+        // Arrange
+        var week = await AddWeekAsync(1, status: "SCORED", seasonId: Season + 1);
+        await AddUseAsync(week, "mvp");
+        await AddAwardAsync(week);
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningMvpPackAsync(Quiniela, Member, Season);
+
+        // Assert
+        ids.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetWeekIdsEarningMvpPack_VariasJornadas_OrdenadasPorNumero()
+    {
+        // Arrange: se insertan al revés para comprobar el orden
+        var tercera = await AddWeekAsync(3, status: "SCORED");
+        var segunda = await AddWeekAsync(2, status: "SCORED");
+        foreach (var week in new[] { tercera, segunda })
+        {
+            await AddUseAsync(week, "mvp");
+            await AddAwardAsync(week);
+        }
+
+        // Act
+        var ids = await _repository.GetWeekIdsEarningMvpPackAsync(Quiniela, Member, Season);
+
+        // Assert
+        ids.Should().Equal(segunda.Id, tercera.Id);
+    }
+
     // ---------- Apertura ----------
 
     [Fact]
@@ -387,7 +699,7 @@ public class CardRepositoryTests : IDisposable
 
         // Assert
         sobres.GetIndexes().Should().Contain(i => i.IsUnique
-            && i.Properties.Select(p => p.Name).SequenceEqual(new[] { "QuinielaId", "MemberId", "WeekId" }));
+            && i.Properties.Select(p => p.Name).SequenceEqual(new[] { "QuinielaId", "MemberId", "WeekId", "Kind" }));
         cartas.GetIndexes().Should().Contain(i => i.IsUnique
             && i.Properties.Select(p => p.Name).SequenceEqual(new[] { "CardPackId", "Slot" }));
         cartas.GetIndexes().Should().Contain(i => !i.IsUnique

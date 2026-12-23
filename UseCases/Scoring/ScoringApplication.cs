@@ -3,6 +3,7 @@ using Domain.Entities;
 using DTO.Scoring;
 using Interface.Persistence;
 using Interface.UseCases;
+using UseCases.Cards;
 
 namespace UseCases.Scoring;
 
@@ -63,11 +64,18 @@ public class ScoringApplication : IScoringApplication
         // 1. Tabla Semanal (Desempate en cascada)
         // La racha visual (SPEC-013) no aplica en Liguilla.
         bool includeHeat = quiniela.GamificationEnabled && league?.IsPlayoffWeek(week.WeekNumber) != true;
-        var weeklyStandings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches, includeHeat: includeHeat, includeTitle: quiniela.GamificationEnabled);
+        // SPEC-032, entrega 2: puntos de cartas de la jornada calculados en vivo (sin guardar) sobre los picks evaluados.
+        var weekUses = await CardPoints.LoadWeekUsesAsync(_unitOfWork, quinielaId, weekId);
+        var liveCardScores = CardScoringEngine.ScoreWeek(
+            weekUses, weekPicks, matches, CardScoringEngine.PreviousHits(allHistoricalPicks, week.SeasonId, week.WeekNumber));
+        var weekCardPoints = CardPoints.ByMember(weekUses, liveCardScores);
+
+        var weeklyStandings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches, includeHeat: includeHeat, includeTitle: quiniela.GamificationEnabled, cardPointsByMember: weekCardPoints);
 
         // 2. Tabla General Acumulada de la temporada (con delta respecto a la jornada anterior)
         var seasonAwards = await _unitOfWork.WeeklyAwards.GetAllAwardsForQuinielaAsync(quinielaId);
-        var sortedGeneral = _scoringEngine.CalculateGeneralStandings(members, allHistoricalPicks, week.SeasonId, week.WeekNumber, seasonAwards, includeTitle: quiniela.GamificationEnabled);
+        var seasonCardPoints = await CardPoints.LoadSeasonAsync(_unitOfWork, quinielaId, week.SeasonId);
+        var sortedGeneral = _scoringEngine.CalculateGeneralStandings(members, allHistoricalPicks, week.SeasonId, week.WeekNumber, seasonAwards, includeTitle: quiniela.GamificationEnabled, cardPoints: seasonCardPoints);
 
         var finishedMatchesCount = matches.Count(m => string.Equals(m.StatusState, "post", StringComparison.OrdinalIgnoreCase));
 
@@ -147,6 +155,16 @@ public class ScoringApplication : IScoringApplication
         _scoringEngine.EvaluatePicksAndMatches(matches, weekPicks, members.Count, isFootball, IsEsportsLeague(league));
         _scoringEngine.ApplyRecidivistAutofillPenalty(members, weekPicks, allHistoricalPicks, week.WeekNumber, seasonId: week.SeasonId);
 
+        // 1b. SPEC-032, entrega 2: puntos de cartas sobre los picks ya penalizados; recalificar sobrescribe.
+        var weekUses = await CardPoints.LoadWeekUsesAsync(_unitOfWork, quinielaId, weekId);
+        var cardScores = CardScoringEngine.ScoreWeek(
+            weekUses, weekPicks, matches, CardScoringEngine.PreviousHits(allHistoricalPicks, week.SeasonId, week.WeekNumber));
+        if (weekUses.Count > 0)
+        {
+            await _unitOfWork.CardUses.SavePointsAsync(cardScores);
+        }
+        var weekCardPoints = CardPoints.ByMember(weekUses, cardScores);
+
         // 2. Persistir picks calificados
         foreach (var pick in weekPicks)
         {
@@ -160,7 +178,7 @@ public class ScoringApplication : IScoringApplication
         }
 
         // 4. Calcular tabla semanal
-        var weeklyStandings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches);
+        var weeklyStandings = _scoringEngine.CalculateWeeklyStandings(members, weekPicks, matches, cardPointsByMember: weekCardPoints);
 
         // 5. Generar y persistir galardones
         var awards = _scoringEngine.CalculateAwards(quinielaId, weekId, weeklyStandings, matches, weekPicks);
@@ -185,12 +203,31 @@ public class ScoringApplication : IScoringApplication
             .GroupBy(p => p.MemberId)
             .ToDictionary(g => g.Key, g => g.ToList());
 
+        // SPEC-032: puntos de cartas de la temporada, con esta jornada recién calificada en memoria (la base puede ir por detrás).
+        var seasonCardEntries = (await CardPoints.LoadSeasonAsync(_unitOfWork, quinielaId, week.SeasonId))
+            .Where(e => e.WeekNumber != week.WeekNumber)
+            .ToList();
+        seasonCardEntries.AddRange(weekCardPoints.Select(kv => new CardPointEntry(kv.Key, week.WeekNumber, kv.Value)));
+        bool seasonHasCardPoints = seasonCardEntries.Any(e => e.Points != 0);
+        var seasonCardSumByMember = seasonCardEntries
+            .GroupBy(e => e.MemberId)
+            .ToDictionary(g => g.Key, g => g.Sum(e => e.Points));
+
         foreach (var member in isCurrentSeasonWeek ? members : new List<QuinielaMember>())
         {
             var mHistorical = historicalByMember.GetValueOrDefault(member.Id) ?? new List<Pick>();
             member.TotalHits = mHistorical.Count(p => p.IsHit == true);
             member.TotalUpsets = mHistorical.Count(p => p.IsUpsetHit);
             member.TotalHumillaciones = mHistorical.Count(p => p.IsHumillacion);
+
+            if (seasonHasCardPoints)
+            {
+                member.TotalPoints = member.TotalHits + seasonCardSumByMember.GetValueOrDefault(member.Id);
+            }
+            else if (quiniela.CardsEnabled)
+            {
+                member.TotalPoints = 0;
+            }
 
             var (currentStreak, bestStreak) = _scoringEngine.CalculateMemberStreaks(mHistorical);
             member.CurrentStreak = currentStreak;

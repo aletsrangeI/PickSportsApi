@@ -24,8 +24,11 @@ public class CardApplicationTests
     private readonly Mock<ILeagueRepository> _leagues = new();
     private readonly Mock<IUserRepository> _users = new();
     private readonly Mock<ICardRepository> _cards = new();
+    private readonly Mock<ICardUseRepository> _cardUses = new();
 
     private readonly List<QuinielaMember> _roster = new();
+    private readonly List<CardUse> _uses = new();
+    private IReadOnlyList<int> _mvpWeeks = Array.Empty<int>();
     private readonly List<CardPack> _packs = new();
     private readonly List<MemberCard> _copies = new();
     private readonly List<CardImageInfo> _imageInfos = new();
@@ -39,6 +42,7 @@ public class CardApplicationTests
         _uow.SetupGet(u => u.Leagues).Returns(_leagues.Object);
         _uow.SetupGet(u => u.Users).Returns(_users.Object);
         _uow.SetupGet(u => u.Cards).Returns(_cards.Object);
+        _uow.SetupGet(u => u.CardUses).Returns(_cardUses.Object);
 
         _users.Setup(u => u.GetAsync(It.IsAny<int>())).ReturnsAsync(new User { Role = "USER", Active = true });
         _quinielas.Setup(q => q.UpdateAsync(It.IsAny<Quiniela>())).ReturnsAsync(true);
@@ -51,6 +55,10 @@ public class CardApplicationTests
         _cards.Setup(c => c.GetWeekIdsEarningPackAsync(QuinielaId, It.IsAny<int>(), SeasonId, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => _weeksEarning);
         _cards.Setup(c => c.TryAddPackAsync(It.IsAny<CardPack>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        _cards.Setup(c => c.GetWeekIdsEarningMvpPackAsync(QuinielaId, It.IsAny<int>(), SeasonId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => _mvpWeeks);
+        _cardUses.Setup(c => c.GetMemberUsesAsync(QuinielaId, It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => _uses.ToList());
     }
 
     private CardApplication CreateApp() =>
@@ -762,5 +770,92 @@ public class CardApplicationTests
 
         image.Should().BeNull();
         _cards.Verify(c => c.GetImageAsync(It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // ---------------- Efectos y sobres de «Figura de la jornada» (SPEC-032, entrega 2, §6.7) ----------------
+
+    [Fact]
+    public async Task Album_CartaTraeSuClaveDeEfectoYCuentaCopiasUsadas()
+    {
+        SetupQuiniela();
+        SetMembership();
+        var number = CardCatalog.All.First(d => d.EffectKey == "paraguas").Number;
+        _copies.Add(new MemberCard { Id = 11, MemberId = MemberId, CardNumber = number, QuinielaId = QuinielaId, Active = true });
+        _copies.Add(new MemberCard { Id = 12, MemberId = MemberId, CardNumber = number, QuinielaId = QuinielaId, Active = true });
+        _uses.Add(new CardUse { Id = 1, QuinielaId = QuinielaId, MemberId = MemberId, WeekId = 5, MemberCardId = 11, EffectKey = "paraguas", Active = true });
+
+        var result = await CreateApp().GetAlbumAsync(QuinielaId, UserId);
+
+        result.isSuccess.Should().BeTrue();
+        var card = result.Data!.Cards.Single(c => c.Number == number);
+        card.EffectKey.Should().Be("paraguas");
+        card.Copies.Should().Be(2);
+        card.UsedCopies.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Album_SinRepositorioDeUsos_NingunaCopiaUsada()
+    {
+        SetupQuiniela();
+        SetMembership();
+        _uow.SetupGet(u => u.CardUses).Returns((ICardUseRepository?)null!);
+        var number = CardCatalog.All.First(d => d.EffectKey == "paraguas").Number;
+        _copies.Add(new MemberCard { Id = 11, MemberId = MemberId, CardNumber = number, QuinielaId = QuinielaId, Active = true });
+
+        var result = await CreateApp().GetAlbumAsync(QuinielaId, UserId);
+
+        result.isSuccess.Should().BeTrue();
+        result.Data!.Cards.Single(c => c.Number == number).UsedCopies.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Album_SobreMvpLlevaElPremioEnSuNombre()
+    {
+        SetupQuiniela();
+        SetMembership();
+        var pack = AddPack(1, 5);
+        pack.Kind = CardPack.KindMvp;
+
+        var result = await CreateApp().GetAlbumAsync(QuinielaId, UserId);
+
+        result.Data!.Packs.Should().ContainSingle()
+            .Which.WeekName.Should().Be("Figura de la jornada · Jornada 5");
+    }
+
+    [Fact]
+    public async Task Album_SobreSemanalConservaElNombreDeLaJornada()
+    {
+        SetupQuiniela();
+        SetMembership();
+        AddPack(1, 5);
+
+        var result = await CreateApp().GetAlbumAsync(QuinielaId, UserId);
+
+        result.Data!.Packs.Should().ContainSingle().Which.WeekName.Should().Be("Jornada 5");
+    }
+
+    [Fact]
+    public async Task Album_FiguraDeLaJornadaGanaSobreMvpUnaSolaVez()
+    {
+        SetupQuiniela();
+        SetMembership();
+        _mvpWeeks = new[] { 5 };
+
+        await CreateApp().GetAlbumAsync(QuinielaId, UserId);
+
+        _cards.Verify(c => c.TryAddPackAsync(
+            It.Is<CardPack>(p => p.Kind == CardPack.KindMvp && p.WeekId == 5 && p.MemberId == MemberId && p.QuinielaId == QuinielaId),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Album_SinFiguraDeLaJornada_NoGanaSobreMvp()
+    {
+        SetupQuiniela();
+        SetMembership();
+
+        await CreateApp().GetAlbumAsync(QuinielaId, UserId);
+
+        _cards.Verify(c => c.TryAddPackAsync(It.Is<CardPack>(p => p.Kind == CardPack.KindMvp), It.IsAny<CancellationToken>()), Times.Never);
     }
 }
