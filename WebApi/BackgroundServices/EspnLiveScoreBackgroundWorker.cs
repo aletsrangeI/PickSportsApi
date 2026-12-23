@@ -11,15 +11,35 @@ namespace WebApi.BackgroundServices;
 
 /// <summary>
 /// Worker en segundo plano para automatización del ciclo de vida de los partidos:
-/// - Monitorea partidos en vivo desde ESPN con sondeo adaptativo (2 min activo / 15 min idle).
+/// - Monitorea partidos en vivo desde ESPN con sondeo adaptativo (2 min activo / 15 min idle). Solo sondea en vivo
+///   las ligas con quinielas activas; el mantenimiento de cada jornada se intenta como máximo cada 6 h (24 h sin
+///   quinielas) y, si ESPN falla, se reintenta a los 30 min (SPEC-035).
 /// - Transición PUBLISHED -> LOCKED al arrancar el primer partido + Autollenado automático.
 /// - Calificación inmediata y despacho de notificaciones Push (acierto vs fallo) al terminar cada partido.
 /// - Transición LOCKED -> SCORED y asignación de galardones al concluir todos los partidos de la jornada.
 /// </summary>
 public class EspnLiveScoreBackgroundWorker : BackgroundService
 {
-    /// <summary>Separación mínima entre intentos de sincronizar las eliminatorias de una misma liga.</summary>
+    /// <summary>
+    /// Separación mínima entre intentos de sincronizar las eliminatorias de una misma liga cuando hay un cruce sin
+    /// resolver que ya empezó o empieza en menos de <see cref="KnockoutLookahead"/> (SPEC-035 R6).
+    /// </summary>
     public static readonly TimeSpan KnockoutSyncInterval = TimeSpan.FromMinutes(30);
+
+    /// <summary>Separación entre intentos de eliminatorias cuando no hay cruces próximos (SPEC-035 R6).</summary>
+    public static readonly TimeSpan KnockoutIdleSyncInterval = TimeSpan.FromHours(6);
+
+    /// <summary>Horizonte para considerar un cruce "próximo" y usar <see cref="KnockoutSyncInterval"/> (SPEC-035 R6).</summary>
+    public static readonly TimeSpan KnockoutLookahead = TimeSpan.FromHours(48);
+
+    /// <summary>Mantenimiento de una jornada de una liga con quinielas activas: como máximo un intento cada 6 h (SPEC-035 R4).</summary>
+    public static readonly TimeSpan WeekMaintenanceInterval = TimeSpan.FromHours(6);
+
+    /// <summary>Mantenimiento de una jornada de una liga sin quinielas activas: un intento cada 24 h (SPEC-035 R7).</summary>
+    public static readonly TimeSpan WeekIdleMaintenanceInterval = TimeSpan.FromHours(24);
+
+    /// <summary>Reintento tras un fallo de ESPN al sincronizar una jornada o unas eliminatorias (SPEC-035 R4).</summary>
+    public static readonly TimeSpan WeekSyncRetryInterval = TimeSpan.FromMinutes(30);
 
     /// <summary>Tope de espera por liga para que un ESPN lento no retrase los marcadores en vivo.</summary>
     private static readonly TimeSpan KnockoutSyncTimeout = TimeSpan.FromMinutes(2);
@@ -28,15 +48,20 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
     private readonly IAppLogger<EspnLiveScoreBackgroundWorker> _logger;
     private readonly object _knockoutSyncLock = new();
     private readonly Dictionary<int, DateTime> _lastKnockoutSyncAttemptUtc = new();
+    private readonly object _weekSyncLock = new();
+    private readonly Dictionary<int, DateTime> _nextWeekSyncAttemptUtc = new();
+    private readonly TimeProvider _timeProvider;
 
     public TimeSpan NextSuggestedDelay { get; internal set; } = TimeSpan.FromMinutes(15);
 
     public EspnLiveScoreBackgroundWorker(
         IServiceScopeFactory scopeFactory,
-        IAppLogger<EspnLiveScoreBackgroundWorker> logger)
+        IAppLogger<EspnLiveScoreBackgroundWorker> logger,
+        TimeProvider? timeProvider = null)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -92,8 +117,9 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
     }
 
     /// <summary>
-    /// SPEC-027: sincroniza las eliminatorias (Pick'em) de cada liga con formato de eliminatoria, como máximo una vez
-    /// cada <see cref="KnockoutSyncInterval"/> por liga (el intento cuenta aunque falle). Se ejecuta después de los
+    /// SPEC-027: sincroniza las eliminatorias (Pick'em) de cada liga con formato de eliminatoria. SPEC-035 R6: cada
+    /// <see cref="KnockoutSyncInterval"/> (30 min) si hay un cruce sin resolver que empieza en menos de 48 h, si no cada
+    /// <see cref="KnockoutIdleSyncInterval"/> (6 h); las ligas sin quinielas activas se omiten. El intento cuenta aunque falle. Se ejecuta después de los
     /// marcadores en vivo y cada liga tiene un tope de <see cref="KnockoutSyncTimeout"/>, así que un ESPN lento no
     /// retrasa el ciclo en vivo. Un fallo se registra y no interrumpe el ciclo del worker.
     /// </summary>
@@ -106,12 +132,21 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
                 .Where(l => l.UsesEspn && !string.IsNullOrEmpty(l.KnockoutFormatCode))
                 .ToList();
 
+            var quinielaCache = new Dictionary<int, bool>();
             foreach (var league in leagues)
             {
-                if (!TryReserveKnockoutSync(league.Id, DateTime.UtcNow)) continue;
-
                 try
                 {
+                    var nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
+
+                    // Sin tocar la base: nunca más de un intento cada KnockoutSyncInterval por liga (el intento cuenta aunque falle).
+                    if (WasKnockoutAttemptWithin(league.Id, nowUtc, KnockoutSyncInterval)) continue;
+                    if (!await HasActiveQuinielasAsync(league.Id, unitOfWork, quinielaCache)) continue;
+
+                    var interval = await GetKnockoutSyncIntervalAsync(league, unitOfWork, nowUtc, ct);
+                    if (WasKnockoutAttemptWithin(league.Id, nowUtc, interval)) continue;
+                    RecordKnockoutAttempt(league.Id, nowUtc);
+
                     using var leagueCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     leagueCts.CancelAfter(KnockoutSyncTimeout);
 
@@ -139,19 +174,116 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
         }
     }
 
-    /// <summary>Marca el intento de sincronización de la liga si ya pasó el intervalo; false si aún no toca.</summary>
-    private bool TryReserveKnockoutSync(int leagueId, DateTime nowUtc)
+    /// <summary>True si la liga tuvo un intento de eliminatorias hace menos de <paramref name="window"/>.</summary>
+    private bool WasKnockoutAttemptWithin(int leagueId, DateTime nowUtc, TimeSpan window)
     {
         lock (_knockoutSyncLock)
         {
-            if (_lastKnockoutSyncAttemptUtc.TryGetValue(leagueId, out var lastAttemptUtc)
-                && nowUtc - lastAttemptUtc < KnockoutSyncInterval)
-            {
-                return false;
-            }
+            return _lastKnockoutSyncAttemptUtc.TryGetValue(leagueId, out var lastAttemptUtc)
+                && nowUtc - lastAttemptUtc < window;
+        }
+    }
 
+    /// <summary>Registra el intento de eliminatorias de la liga (cuenta aunque falle).</summary>
+    private void RecordKnockoutAttempt(int leagueId, DateTime nowUtc)
+    {
+        lock (_knockoutSyncLock)
+        {
             _lastKnockoutSyncAttemptUtc[leagueId] = nowUtc;
+        }
+    }
+
+    /// <summary>
+    /// SPEC-035 R6: 30 min si la temporada vigente tiene un cruce sin resolver que ya empezó o empieza en menos de
+    /// <see cref="KnockoutLookahead"/>; si no, 6 h. Sin temporada vigente, 6 h.
+    /// </summary>
+    private async Task<TimeSpan> GetKnockoutSyncIntervalAsync(League league, IUnitOfWork unitOfWork, DateTime nowUtc, CancellationToken ct)
+    {
+        var season = await unitOfWork.Seasons.GetCurrentSeasonAsync(league.Id);
+        if (season is null) return KnockoutIdleSyncInterval;
+
+        var nodes = await unitOfWork.Liguilla.GetNodesBySeasonAsync(season.Id, ct);
+        var horizonUtc = nowUtc + KnockoutLookahead;
+        var hasUpcomingTie = nodes is not null && nodes.Any(n =>
+            !n.IsResolved && n.KickoffUtc.HasValue && n.KickoffUtc.Value <= horizonUtc);
+
+        return hasUpcomingTie ? KnockoutSyncInterval : KnockoutIdleSyncInterval;
+    }
+
+    /// <summary>Indica si la liga tiene quinielas activas (no archivadas). Se consulta una vez por liga y ciclo (SPEC-035 R7).</summary>
+    private static async Task<bool> HasActiveQuinielasAsync(int leagueId, IUnitOfWork unitOfWork, Dictionary<int, bool> cache)
+    {
+        if (cache.TryGetValue(leagueId, out var cached)) return cached;
+
+        var quinielas = await unitOfWork.Quinielas.GetByLeagueIdAsync(leagueId);
+        var hasActive = quinielas is not null && quinielas.Any(q => q.IsActive && q.ArchivedAt == null);
+        cache[leagueId] = hasActive;
+        return hasActive;
+    }
+
+    /// <summary>
+    /// Sincroniza la jornada desde ESPN según la cadencia de SPEC-035 (R4, R5 y R7). Devuelve true si llamó a ESPN.
+    /// Con ventana activa y quinielas se usa SyncWeekLiveAsync, salvo que el mantenimiento esté vencido y permitido:
+    /// en ese caso gana SyncWeekAsync en ese ciclo.
+    /// </summary>
+    private async Task<bool> SyncEspnWeekIfDueAsync(
+        Week week,
+        List<Match> matchesBefore,
+        bool isMatchWindowActive,
+        bool leagueHasActiveQuinielas,
+        IEspnSyncService espnSync,
+        DateTime nowUtc,
+        CancellationToken ct)
+    {
+        var maintenanceInterval = leagueHasActiveQuinielas ? WeekMaintenanceInterval : WeekIdleMaintenanceInterval;
+        var oldestSync = matchesBefore.Count > 0 ? matchesBefore.Min(m => m.LastSyncUtc) : DateTime.MinValue;
+        // Una jornada sin partidos cuenta como vencida; el próximo intento permitido lo fija el intento anterior.
+        var isMaintenanceDue = matchesBefore.Count == 0 || (nowUtc - oldestSync) >= maintenanceInterval;
+        var maintenanceAllowed = isMaintenanceDue && IsWeekSyncAllowed(week.Id, nowUtc);
+
+        if (isMatchWindowActive && leagueHasActiveQuinielas && !maintenanceAllowed)
+        {
+            await espnSync.SyncWeekLiveAsync(week.Id, ct);
             return true;
+        }
+
+        if (!maintenanceAllowed)
+        {
+            return false;
+        }
+
+        _logger.LogInformation("[EspnLiveWorker] Sincronizando jornada {0} (ID={1}) desde ESPN (VentanaActiva={2}, Mantenimiento=True)...",
+            week.WeekNumber, week.Id, isMatchWindowActive);
+
+        SyncResult? result;
+        try
+        {
+            result = await espnSync.SyncWeekAsync(week.Id, ct);
+        }
+        catch (Exception)
+        {
+            RecordWeekSyncAttempt(week.Id, nowUtc + WeekSyncRetryInterval);
+            throw;
+        }
+
+        // Un resultado null cuenta como fallo.
+        RecordWeekSyncAttempt(week.Id, nowUtc + (result?.IsSuccess == true ? maintenanceInterval : WeekSyncRetryInterval));
+        return true;
+    }
+
+    private bool IsWeekSyncAllowed(int weekId, DateTime nowUtc)
+    {
+        lock (_weekSyncLock)
+        {
+            return !_nextWeekSyncAttemptUtc.TryGetValue(weekId, out var nextAttemptUtc) || nowUtc >= nextAttemptUtc;
+        }
+    }
+
+    private void RecordWeekSyncAttempt(int weekId, DateTime nextAttemptUtc)
+    {
+        lock (_weekSyncLock)
+        {
+            _nextWeekSyncAttemptUtc[weekId] = nextAttemptUtc;
         }
     }
 
@@ -169,7 +301,8 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
     {
         var hasActiveMatches = false;
         var allPendingMatches = new List<Match>();
-        var nowUtc = DateTime.UtcNow;
+        var nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
+        var activeQuinielaCache = new Dictionary<int, bool>();
 
         // 1. Obtener temporadas activas
         var seasons = (await unitOfWork.Seasons.GetAllAsync()).Where(s => s.Active).ToList();
@@ -267,25 +400,22 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
                          nowUtc <= m.DateUtc.AddHours(3.5))
                     );
 
-                    // 2) Sincronización de mantenimiento fuera de ventana: máximo 2-3 veces al día (cada 6+ horas)
-                    var oldestSync = matchesBefore.Any() ? matchesBefore.Min(m => m.LastSyncUtc) : DateTime.MinValue;
-                    var isMaintenanceSyncDue = (nowUtc - oldestSync) >= TimeSpan.FromHours(6);
+                    // 2) Solo ligas ESPN. Con quinielas activas la ventana se sondea con SyncWeekLiveAsync en cada ciclo;
+                    //    el mantenimiento (SyncWeekAsync) se intenta como máximo cada 6 h y, si falla, a los 30 min.
+                    //    Sin quinielas activas solo hay mantenimiento, cada 24 h (SPEC-035 R4 y R7).
+                    var leagueHasActiveQuinielas = usesEspn && await HasActiveQuinielasAsync(season.LeagueId, unitOfWork, activeQuinielaCache);
+                    // Las ligas de proveedor (no ESPN) conservan su comportamiento; una liga ESPN sin quinielas no provoca sondeo.
+                    var leagueWatched = !usesEspn || leagueHasActiveQuinielas;
 
-                    var shouldSyncWithEspn = usesEspn && (isMatchWindowActive || isMaintenanceSyncDue);
-
-                    if (shouldSyncWithEspn)
-                    {
-                        _logger.LogInformation("[EspnLiveWorker] Sincronizando jornada {0} (ID={1}) desde ESPN (VentanaActiva={2}, Mantenimiento={3})...",
-                            week.WeekNumber, week.Id, isMatchWindowActive, isMaintenanceSyncDue);
-                        await espnSync.SyncWeekAsync(week.Id, ct);
-                    }
+                    var shouldSyncWithEspn = usesEspn && await SyncEspnWeekIfDueAsync(
+                        week, matchesBefore, isMatchWindowActive, leagueHasActiveQuinielas, espnSync, nowUtc, ct);
 
                     // Trabajar con el estado más actualizado de los partidos
                     var matchesCurrent = shouldSyncWithEspn
                         ? (await unitOfWork.Matches.GetByWeekIdAsync(week.Id)).ToList()
                         : matchesBefore;
 
-                    if (isMatchWindowActive)
+                    if (isMatchWindowActive && leagueWatched)
                     {
                         hasActiveMatches = true;
                     }
@@ -311,8 +441,8 @@ public class EspnLiveScoreBackgroundWorker : BackgroundService
                         await CloseAndScoreWeekAsync(week, season, unitOfWork, scoringApp, dispatcher, espnSync, ct, usesEspn, bulletinApp);
                     }
 
-                    // Coleccionar partidos pendientes para calcular el tiempo óptimo de sueño
-                    allPendingMatches.AddRange(matchesCurrent.Where(m =>
+                    // Coleccionar partidos pendientes para calcular el tiempo óptimo de sueño (una liga ESPN sin quinielas no cuenta)
+                    if (leagueWatched) allPendingMatches.AddRange(matchesCurrent.Where(m =>
                         !string.Equals(m.StatusState, "post", StringComparison.OrdinalIgnoreCase) &&
                         !string.Equals(m.StatusState, "postponed", StringComparison.OrdinalIgnoreCase)
                     ));

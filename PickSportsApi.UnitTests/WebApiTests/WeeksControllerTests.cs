@@ -1,8 +1,10 @@
+using System.Security.Claims;
 using Common;
 using Domain.Common;
 using Domain.Entities;
 using Interface.Persistence;
 using Interface.UseCases;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Moq;
 using WebApi.Controllers;
@@ -39,8 +41,25 @@ public class WeeksControllerTests
             .ReturnsAsync(new DispatchSummary(2, 2, 0, 0, 2));
     }
 
-    private WeeksController CreateController() =>
-        new(_mockUow.Object, _mockEspnSync.Object, _mockBroadcastService.Object, _mockDispatcher.Object);
+    // SPEC-035: publicar exige ADMIN del sistema.
+    private WeeksController CreateController()
+    {
+        const int adminId = 7;
+        var seasonAdmin = new Mock<ISeasonAdminApplication>();
+        seasonAdmin.Setup(s => s.IsGlobalAdminAsync(adminId)).ReturnsAsync(true);
+
+        var identity = new ClaimsIdentity(
+            new[] { new Claim(ClaimTypes.NameIdentifier, adminId.ToString()) }, "Test");
+
+        return new WeeksController(
+            _mockUow.Object, _mockEspnSync.Object, _mockBroadcastService.Object, _mockDispatcher.Object, seasonAdmin.Object)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(identity) }
+            }
+        };
+    }
 
     [Fact]
     public async Task PublishWeek_NotificaConUnSoloBroadcastWeekOpenQueAgrupaLasQuinielasActivas()

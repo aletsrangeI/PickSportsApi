@@ -875,4 +875,183 @@ public class SeasonAdminApplicationTests
         dto.FinishedSilently.Should().BeTrue();
         dto.IsFinished.Should().BeTrue();
     }
+
+    // ---------- Permisos SPEC-035: IsGlobalAdminAsync y CanSyncWeekAsync (R1) ----------
+
+    private void SetupWeek(int weekId, int seasonId, int seasonLeagueId)
+    {
+        _weeks.Setup(w => w.GetAsync(weekId)).ReturnsAsync(new Week { Id = weekId, SeasonId = seasonId, WeekNumber = 3, Active = true });
+        _seasons.Setup(s => s.GetAsync(seasonId)).ReturnsAsync(MakeSeason(seasonId, seasonLeagueId, 2027, 1, "Clausura 2027"));
+    }
+
+    [Fact]
+    public async Task IsGlobalAdminAsync_ActiveAdmin_ReturnsTrue()
+    {
+        // Arrange
+        SetupUser(AdminId, "ADMIN");
+
+        // Act
+        var result = await CreateSut().IsGlobalAdminAsync(AdminId);
+
+        // Assert
+        result.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task IsGlobalAdminAsync_OwnerOfQuiniela_ReturnsFalse()
+    {
+        // Arrange
+        SetupUser(OwnerUserId, "USER");
+        SetupMembership(OwnerUserId, 10, "OWNER");
+        SetupQuinielaInLeague(MxLeagueId, 10);
+
+        // Act
+        var result = await CreateSut().IsGlobalAdminAsync(OwnerUserId);
+
+        // Assert
+        result.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task IsGlobalAdminAsync_InactiveAdmin_ReturnsFalse()
+    {
+        // Arrange
+        _users.Setup(u => u.GetAsync(AdminId)).ReturnsAsync(new User { Id = AdminId, Role = "ADMIN", Active = false });
+
+        // Act
+        var result = await CreateSut().IsGlobalAdminAsync(AdminId);
+
+        // Assert
+        result.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task CanSyncWeekAsync_OwnerOfQuinielaInLeague_ReturnsTrue()
+    {
+        // Arrange
+        SetupUser(OwnerUserId, "USER");
+        SetupMembership(OwnerUserId, 10, "OWNER");
+        SetupQuinielaInLeague(MxLeagueId, 10);
+        SetupWeek(300, 3, MxLeagueId);
+
+        // Act
+        var result = await CreateSut().CanSyncWeekAsync(300, OwnerUserId);
+
+        // Assert
+        result.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task CanSyncWeekAsync_AdminOfQuinielaInLeague_ReturnsTrue()
+    {
+        // Arrange
+        SetupUser(OwnerUserId, "USER");
+        _members.Setup(m => m.GetByUserIdAsync(OwnerUserId)).ReturnsAsync(new List<QuinielaMember>
+        {
+            new() { UserId = OwnerUserId, QuinielaId = 10, Role = "ADMIN", Active = true }
+        });
+        SetupQuinielaInLeague(MxLeagueId, 10);
+        SetupWeek(300, 3, MxLeagueId);
+
+        // Act
+        var result = await CreateSut().CanSyncWeekAsync(300, OwnerUserId);
+
+        // Assert
+        result.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task CanSyncWeekAsync_OwnerOfOtherLeague_ReturnsFalse()
+    {
+        // Arrange: la jornada es de Liga MX; el dueño solo tiene quiniela de la otra liga
+        SetupUser(OwnerUserId, "USER");
+        SetupMembership(OwnerUserId, 20, "OWNER");
+        SetupQuinielaInLeague(OtherLeagueId, 20);
+        SetupWeek(300, 3, MxLeagueId);
+
+        // Act
+        var result = await CreateSut().CanSyncWeekAsync(300, OwnerUserId);
+
+        // Assert
+        result.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task CanSyncWeekAsync_CommonMember_ReturnsFalse()
+    {
+        // Arrange
+        SetupUser(MemberUserId, "USER");
+        SetupMembership(MemberUserId, 10, "MEMBER");
+        SetupQuinielaInLeague(MxLeagueId, 10);
+        SetupWeek(300, 3, MxLeagueId);
+
+        // Act
+        var result = await CreateSut().CanSyncWeekAsync(300, MemberUserId);
+
+        // Assert
+        result.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task CanSyncWeekAsync_InactiveMembership_ReturnsFalse()
+    {
+        // Arrange: el dueño tiene la membresía dada de baja
+        SetupUser(OwnerUserId, "USER");
+        _members.Setup(m => m.GetByUserIdAsync(OwnerUserId)).ReturnsAsync(new List<QuinielaMember>
+        {
+            new() { UserId = OwnerUserId, QuinielaId = 10, Role = "OWNER", Active = false }
+        });
+        SetupQuinielaInLeague(MxLeagueId, 10);
+        SetupWeek(300, 3, MxLeagueId);
+
+        // Act
+        var result = await CreateSut().CanSyncWeekAsync(300, OwnerUserId);
+
+        // Assert
+        result.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task CanSyncWeekAsync_InactiveGlobalAdmin_ReturnsFalse()
+    {
+        // Arrange: ADMIN inactivo sin quinielas propias
+        _users.Setup(u => u.GetAsync(AdminId)).ReturnsAsync(new User { Id = AdminId, Role = "ADMIN", Active = false });
+        SetupWeek(300, 3, MxLeagueId);
+
+        // Act
+        var result = await CreateSut().CanSyncWeekAsync(300, AdminId);
+
+        // Assert
+        result.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task CanSyncWeekAsync_WeekNotFound_ReturnsFalse()
+    {
+        // Arrange: el dueño existe, pero la jornada no
+        SetupUser(OwnerUserId, "USER");
+        SetupMembership(OwnerUserId, 10, "OWNER");
+        SetupQuinielaInLeague(MxLeagueId, 10);
+        _weeks.Setup(w => w.GetAsync(404)).ReturnsAsync((Week?)null);
+
+        // Act
+        var result = await CreateSut().CanSyncWeekAsync(404, OwnerUserId);
+
+        // Assert
+        result.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task CanSyncWeekAsync_Admin_ReturnsTrueWithoutReadingTheWeek()
+    {
+        // Arrange
+        SetupUser(AdminId, "ADMIN");
+
+        // Act
+        var result = await CreateSut().CanSyncWeekAsync(300, AdminId);
+
+        // Assert
+        result.Should().BeTrue();
+        _weeks.Verify(w => w.GetAsync(It.IsAny<int>()), Times.Never);
+    }
 }

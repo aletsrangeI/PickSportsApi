@@ -359,8 +359,10 @@ public class ProviderLifecycleWorkerTests
         var league = new League { Id = 10, SportId = 1, Provider = ProviderCodes.Espn, WeeksCount = 17, Name = "Liga MX", Active = true };
         var season = new Season { Id = 1, LeagueId = 10, Name = "Clausura 2026", Active = true };
         var week = new Week { Id = 100, SeasonId = 1, WeekNumber = 5, Status = "LOCKED", Active = true };
-        var match = new DbMatch { Id = 1001, WeekId = 100, StatusState = "in", DateUtc = DateTime.UtcNow, Active = true };
+        var match = new DbMatch { Id = 1001, WeekId = 100, StatusState = "in", DateUtc = DateTime.UtcNow, LastSyncUtc = DateTime.UtcNow, Active = true };
         var quiniela = new Quiniela { Id = 50, LeagueId = 10, SeasonId = 1, IsActive = true, Name = "Liga Master", Active = true };
+        _mockEspnSync.Setup(e => e.SyncWeekLiveAsync(100, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SyncResult(true, 1, 0, 0, "L1_CALENDAR", null));
 
         _mockSeasons.Setup(s => s.GetAllAsync()).ReturnsAsync(new List<Season> { season });
         _mockLeagues.Setup(l => l.GetAsync(10)).ReturnsAsync(league);
@@ -371,9 +373,10 @@ public class ProviderLifecycleWorkerTests
         // Act
         var hasActive = await worker.ProcessAutomationCycleAsync(_mockUow.Object, _mockEspnSync.Object, _mockDispatcher.Object, _mockScoringApp.Object, default);
 
-        // Assert
+        // Assert: ventana activa con quinielas y mantenimiento al día => sondeo en vivo, no mantenimiento
         hasActive.Should().BeTrue();
-        _mockEspnSync.Verify(e => e.SyncWeekAsync(100, It.IsAny<CancellationToken>()), Times.Once);
+        _mockEspnSync.Verify(e => e.SyncWeekLiveAsync(100, It.IsAny<CancellationToken>()), Times.Once);
+        _mockEspnSync.Verify(e => e.SyncWeekAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
         _mockStages.Verify(s => s.GetBySeasonAsync(It.IsAny<int>()), Times.Never);
     }
 
@@ -484,6 +487,7 @@ public class ProviderLifecycleWorkerTests
         };
 
         _mockLeagues.Setup(l => l.GetAllAsync()).ReturnsAsync(new List<League> { pandaLeague, espnLeague });
+        _mockQuinielas.Setup(q => q.GetByLeagueIdAsync(10)).ReturnsAsync(new List<Quiniela> { new() { Id = 50, LeagueId = 10, IsActive = true } });
 
         var mockKnockoutSync = new Mock<IEspnKnockoutSyncService>();
         var mockServiceProvider = new Mock<IServiceProvider>();

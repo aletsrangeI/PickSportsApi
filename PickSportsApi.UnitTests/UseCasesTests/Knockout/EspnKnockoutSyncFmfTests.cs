@@ -58,6 +58,7 @@ public class EspnKnockoutSyncFmfTests
         _uow.Setup(u => u.Liguilla.UpdateNodeAsync(It.IsAny<LiguillaNode>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
         _uow.Setup(u => u.Save(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        _uow.Setup(u => u.EspnHealthLogs).Returns(Mock.Of<IEspnHealthLogRepository>());
 
         SetTeams();
     }

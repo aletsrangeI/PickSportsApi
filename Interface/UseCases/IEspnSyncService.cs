@@ -6,6 +6,13 @@ public interface IEspnSyncService
     Task<SyncResult> SyncWeekAsync(int weekId, CancellationToken ct = default);
 
     /// <summary>
+    /// SPEC-035: consulta solo los días (hora del Este de EE. UU.) con partidos en juego o por empezar y
+    /// solo actualiza partidos que ya pertenecen a la jornada. Si no aplica (fútbol americano o ningún
+    /// día calculado) delega en <see cref="SyncWeekAsync"/>.
+    /// </summary>
+    Task<SyncResult> SyncWeekLiveAsync(int weekId, CancellationToken ct = default);
+
+    /// <summary>
     /// Sincroniza TODAS las jornadas de una temporada con fallback en cascada:
     /// L1 (calendar endpoint) → L2 (scoreboard date-range) → L3 (config stubs).
     /// </summary>

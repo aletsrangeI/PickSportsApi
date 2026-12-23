@@ -867,6 +867,7 @@ public class EspnLiveScoreBackgroundWorkerTests
             new() { Id = leagueId, Name = "NHL", KnockoutFormatCode = "NHL_BEST_OF_7" },
             new() { Id = 8, Name = "Premier", KnockoutFormatCode = null }
         });
+        _mockQuinielas.Setup(q => q.GetByLeagueIdAsync(leagueId)).ReturnsAsync(new List<Quiniela> { new() { Id = 70, LeagueId = leagueId, IsActive = true } });
         var worker = new EspnLiveScoreBackgroundWorker(_mockScopeFactory.Object, _mockLogger.Object);
 
         // Act
@@ -892,6 +893,7 @@ public class EspnLiveScoreBackgroundWorkerTests
         {
             new() { Id = leagueId, Name = "NHL", KnockoutFormatCode = "NHL_BEST_OF_7" }
         });
+        _mockQuinielas.Setup(q => q.GetByLeagueIdAsync(leagueId)).ReturnsAsync(new List<Quiniela> { new() { Id = 70, LeagueId = leagueId, IsActive = true } });
         var worker = new EspnLiveScoreBackgroundWorker(_mockScopeFactory.Object, _mockLogger.Object);
 
         // Act

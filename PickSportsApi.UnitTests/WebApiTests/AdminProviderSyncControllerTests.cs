@@ -1,8 +1,10 @@
+using Common;
 using Domain.Entities;
 using DTO.Providers;
 using FluentAssertions;
 using Interface.Persistence;
 using Interface.Providers;
+using Interface.UseCases;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Moq;
@@ -22,6 +24,7 @@ public class AdminProviderSyncControllerTests
     private readonly Mock<IUnitOfWork> _mockUnitOfWork = new();
     private readonly Mock<IProviderSyncStateRepository> _mockStates = new();
     private readonly Mock<IEsportsProviderClient> _mockClient = new();
+    private readonly Mock<IProviderStatusApplication> _mockProviderStatus = new();
 
     public AdminProviderSyncControllerTests()
     {
@@ -140,10 +143,39 @@ public class AdminProviderSyncControllerTests
         GetPropertyValue(ok.Value!, "rateLimitRemaining").Should().BeNull();
     }
 
+    [Fact]
+    public async Task GetProviders_DevuelveOkConLaListaDeProveedoresDelCaso()
+    {
+        // Arrange
+        var lastRun = new DateTime(2026, 12, 22, 9, 0, 0, DateTimeKind.Utc);
+        var providers = new List<ProviderStatusDto>
+        {
+            new("ESPN", true, "OK", lastRun, 12, 0, null, null),
+            new("PANDASCORE", true, "IDLE", null, null, null, null, 740)
+        };
+        _mockProviderStatus
+            .Setup(p => p.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(providers);
+
+        var controller = CreateController();
+
+        // Act
+        var result = await controller.GetProviders(CancellationToken.None);
+
+        // Assert
+        var ok = result.Should().BeOfType<OkObjectResult>().Subject;
+        var response = ok.Value.Should().BeOfType<Response<IReadOnlyList<ProviderStatusDto>>>().Subject;
+        response.isSuccess.Should().BeTrue();
+        response.Message.Should().Be("Estado de los proveedores.");
+        response.Data.Should().BeEquivalentTo(providers);
+        _mockProviderStatus.Verify(p => p.GetAllAsync(CancellationToken.None), Times.Once);
+    }
+
     private AdminProviderSyncController CreateController() => new(
         _mockSyncService.Object,
         _mockUnitOfWork.Object,
-        _mockClient.Object);
+        _mockClient.Object,
+        _mockProviderStatus.Object);
 
     private static object? GetPropertyValue(object target, string propertyName)
     {

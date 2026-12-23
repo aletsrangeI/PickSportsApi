@@ -19,17 +19,24 @@ public class WeeksController : ControllerBase
     private readonly IEspnSyncService         _espnSync;
     private readonly IBroadcastService        _broadcastService;
     private readonly INotificationDispatcher  _dispatcher;
+    private readonly ISeasonAdminApplication  _seasonAdmin;
+
+    private const string ImportDeniedMessage  = "Solo un administrador puede importar resultados.";
+    private const string PublishDeniedMessage = "Solo un administrador puede publicar una jornada.";
+    private const string SyncDeniedMessage    = "No tienes permiso para sincronizar esta jornada.";
 
     public WeeksController(
         IUnitOfWork unitOfWork,
         IEspnSyncService espnSync,
         IBroadcastService broadcastService,
-        INotificationDispatcher dispatcher)
+        INotificationDispatcher dispatcher,
+        ISeasonAdminApplication seasonAdmin)
     {
         _unitOfWork       = unitOfWork;
         _espnSync         = espnSync;
         _broadcastService = broadcastService;
         _dispatcher       = dispatcher;
+        _seasonAdmin      = seasonAdmin;
     }
 
     private int GetCurrentUserId()
@@ -38,6 +45,14 @@ public class WeeksController : ControllerBase
                     ?? User.FindFirst(ClaimTypes.Name)?.Value;
         return int.TryParse(claim, out var id) ? id : 0;
     }
+
+    /// <summary>SPEC-035 R1: respuesta 403 con el mensaje de permiso denegado.</summary>
+    private ObjectResult Forbidden(string message) =>
+        StatusCode(403, new Response<string>
+        {
+            isSuccess = false,
+            Message   = message
+        });
 
     /// <summary>GET /api/weeks/{id}/matches — partidos de una jornada.</summary>
     [HttpGet("{id}/matches")]
@@ -91,10 +106,19 @@ public class WeeksController : ControllerBase
         });
     }
 
-    /// <summary>POST /api/weeks/{id}/sync-espn — sincroniza una jornada desde ESPN.</summary>
+    /// <summary>
+    /// POST /api/weeks/{id}/sync-espn — sincroniza una jornada desde ESPN.
+    /// Permiso (SPEC-035 R1): ADMIN del sistema, u OWNER/ADMIN de una quiniela de la liga de la jornada.
+    /// </summary>
     [HttpPost("{id}/sync-espn")]
     public async Task<IActionResult> SyncFromEspn(int id, CancellationToken ct)
     {
+        var userId = GetCurrentUserId();
+        if (userId <= 0) return Unauthorized();
+
+        if (!await _seasonAdmin.CanSyncWeekAsync(id, userId))
+            return Forbidden(SyncDeniedMessage);
+
         var result = await _espnSync.SyncWeekAsync(id, ct);
 
         if (!result.IsSuccess)
@@ -129,10 +153,19 @@ public class WeeksController : ControllerBase
         return Ok(response);
     }
 
-    /// <summary>POST /api/weeks/{id}/import-manual-json — importa JSON pegado manualmente.</summary>
+    /// <summary>
+    /// POST /api/weeks/{id}/import-manual-json — importa JSON pegado manualmente.
+    /// Solo ADMIN del sistema (SPEC-035 R1): los partidos los comparten todas las quinielas de la liga.
+    /// </summary>
     [HttpPost("{id}/import-manual-json")]
     public async Task<IActionResult> ImportManualJson(int id, [FromBody] ImportJsonRequest request)
     {
+        var userId = GetCurrentUserId();
+        if (userId <= 0) return Unauthorized();
+
+        if (!await _seasonAdmin.IsGlobalAdminAsync(userId))
+            return Forbidden(ImportDeniedMessage);
+
         if (string.IsNullOrWhiteSpace(request.RawJson))
             return BadRequest(new Response<string>
             {
@@ -158,10 +191,19 @@ public class WeeksController : ControllerBase
         });
     }
 
-    /// <summary>POST /api/weeks/{id}/publish — publica manualmente una jornada en borrador.</summary>
+    /// <summary>
+    /// POST /api/weeks/{id}/publish — publica manualmente una jornada en borrador.
+    /// Solo ADMIN del sistema (SPEC-035 R1): abre picks de toda la liga y envía push.
+    /// </summary>
     [HttpPost("{id}/publish")]
     public async Task<IActionResult> PublishWeek(int id, CancellationToken ct)
     {
+        var userId = GetCurrentUserId();
+        if (userId <= 0) return Unauthorized();
+
+        if (!await _seasonAdmin.IsGlobalAdminAsync(userId))
+            return Forbidden(PublishDeniedMessage);
+
         var week = await _unitOfWork.Weeks.GetAsync(id);
         if (week == null)
             return NotFound(new Response<string> { isSuccess = false, Message = "Jornada no encontrada." });

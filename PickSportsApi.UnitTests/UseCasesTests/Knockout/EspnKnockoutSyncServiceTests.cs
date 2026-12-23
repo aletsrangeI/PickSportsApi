@@ -39,6 +39,7 @@ public class EspnKnockoutSyncServiceTests
         _resolver.Setup(r => r.For(_league)).Returns(_strategy.Object);
 
         _uow.Setup(u => u.Leagues.GetAsync(LeagueId)).ReturnsAsync(_league);
+        _uow.Setup(u => u.EspnHealthLogs).Returns(Mock.Of<IEspnHealthLogRepository>());
         _uow.Setup(u => u.Seasons.GetCurrentSeasonAsync(LeagueId))
             .ReturnsAsync(new Season { Id = SeasonId, LeagueId = LeagueId, Year = 2026, IsCurrent = true });
         _uow.Setup(u => u.Liguilla.GetNodesBySeasonAsync(SeasonId, It.IsAny<CancellationToken>())).ReturnsAsync(_nodes);

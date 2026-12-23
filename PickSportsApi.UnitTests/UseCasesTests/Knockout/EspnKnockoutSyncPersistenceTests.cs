@@ -56,6 +56,7 @@ public class EspnKnockoutSyncPersistenceTests : IDisposable
         uow.Setup(u => u.Teams.GetByLeagueIdAsync(LeagueId))
             .ReturnsAsync(() => _context.Teams.AsNoTracking().Where(t => t.LeagueId == LeagueId).ToList());
         uow.Setup(u => u.Liguilla).Returns(_repository);
+        uow.Setup(u => u.EspnHealthLogs).Returns(Mock.Of<IEspnHealthLogRepository>());
         uow.Setup(u => u.Save(It.IsAny<CancellationToken>()))
             .Returns((CancellationToken ct) => _context.SaveChangesAsync(ct));
 

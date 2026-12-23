@@ -315,6 +315,29 @@ public class SeasonAdminApplication : ISeasonAdminApplication
         };
     }
 
+    /// <summary>SPEC-035: true si el usuario está activo y es ADMIN del sistema.</summary>
+    public Task<bool> IsGlobalAdminAsync(int userId) => IsAdminAsync(userId);
+
+    /// <summary>
+    /// SPEC-035: ADMIN del sistema, u OWNER/ADMIN de una quiniela de la liga de la jornada.
+    /// Jornada o temporada inexistentes dan false. Para ADMIN no se lee la jornada.
+    /// </summary>
+    public async Task<bool> CanSyncWeekAsync(int weekId, int userId)
+    {
+        if (await IsAdminAsync(userId))
+            return true;
+
+        var week = await _unitOfWork.Weeks.GetAsync(weekId);
+        if (week == null)
+            return false;
+
+        var season = await _unitOfWork.Seasons.GetAsync(week.SeasonId);
+        if (season == null)
+            return false;
+
+        return await CanSyncAsync(season.LeagueId, userId);
+    }
+
     private async Task<bool> IsAdminAsync(int userId)
     {
         var user = await _unitOfWork.Users.GetAsync(userId);

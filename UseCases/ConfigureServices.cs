@@ -108,6 +108,8 @@ public static class ConfigureServices
 
         // Sincronización scoped, igual que IEspnSyncService.
         services.AddScoped<IProviderSyncService, ProviderSyncService>();
+        // SPEC-035 (R8): estado de ESPN y PandaScore para el panel de administración.
+        services.AddScoped<IProviderStatusApplication, UseCases.Providers.ProviderStatusApplication>();
 
         // Validators
         services.AddTransient<RegisterRequestDtoValidator>();

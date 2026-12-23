@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Domain.Common;
@@ -69,9 +70,10 @@ public class EspnKnockoutSyncService : IEspnKnockoutSyncService
         IReadOnlyList<EspnKnockoutTie> ties;
         IReadOnlyDictionary<string, TeamSeed> seeds;
         SeasonWindow? espnWindow;
+        var health = new CycleHealth();
         try
         {
-            (ties, seeds, espnWindow) = await FetchAsync(league, season, strategy.FormatCode, ct);
+            (ties, seeds, espnWindow) = await FetchAsync(league, season, strategy.FormatCode, health, ct);
         }
         catch (HttpRequestException ex)
         {
@@ -83,6 +85,10 @@ public class EspnKnockoutSyncService : IEspnKnockoutSyncService
             _logger.LogWarning(ex, "[EspnKnockoutSync] Tiempo de espera agotado consultando ESPN para la liga {LeagueId}.", leagueId);
             return 0;
         }
+
+        // SPEC-035 (R3): un ciclo sin ningún fallo deja una fila de éxito (la del primer scoreboard).
+        if (!health.HadFailure && health.FirstSuccessUrl != null)
+            await RecordHealthAsync(health.FirstSuccessUrl, health.FirstSuccessStatusCode, true, null, health.FirstSuccessLatencyMs);
 
         // ESPN devuelve por año calendario: descarta las eliminatorias de otra temporada (p. ej. los playoffs de enero previos).
         var start = season.StartDate ?? espnWindow?.Start;
@@ -181,7 +187,7 @@ public class EspnKnockoutSyncService : IEspnKnockoutSyncService
     private sealed record TeamSeed(string Conference, string? Division, int Seed, bool IsDivisionWinner = false);
 
     private async Task<(IReadOnlyList<EspnKnockoutTie> Ties, IReadOnlyDictionary<string, TeamSeed> Seeds, SeasonWindow? Window)> FetchAsync(
-        League league, Season season, string formatCode, CancellationToken ct)
+        League league, Season season, string formatCode, CycleHealth health, CancellationToken ct)
     {
         var (sport, leagueCode) = ResolveEspnPath(league);
         var ties = new Dictionary<string, EspnKnockoutTie>();
@@ -191,7 +197,7 @@ public class EspnKnockoutSyncService : IEspnKnockoutSyncService
         var years = new[] { season.Year, season.EndDate?.Year ?? season.Year + 1 }.Distinct();
         foreach (var year in years)
         {
-            var json = await FetchJsonAsync($"{ScoreboardBase}/{sport}/{leagueCode}/scoreboard?dates={year}&limit={ScoreboardLimit}", ct);
+            var json = await FetchJsonAsync($"{ScoreboardBase}/{sport}/{leagueCode}/scoreboard?dates={year}&limit={ScoreboardLimit}", health, ct);
             if (json == null) continue;
 
             yearWindow ??= ParseEspnWindow(json);
@@ -205,21 +211,21 @@ public class EspnKnockoutSyncService : IEspnKnockoutSyncService
         IReadOnlyDictionary<string, TeamSeed> seeds = new Dictionary<string, TeamSeed>();
         if (formatCode == KnockoutFormatCodes.NflReseededSingleGame)
         {
-            var standings = await FetchJsonAsync($"{StandingsBase}/{sport}/{leagueCode}/standings?season={season.Year}", ct);
+            var standings = await FetchJsonAsync($"{StandingsBase}/{sport}/{leagueCode}/standings?season={season.Year}", health, ct);
             if (standings != null)
                 seeds = _parser.ParseNflPlayoffSeeds(standings)
                     .ToDictionary(p => p.Key, p => new TeamSeed(p.Value.Conference, null, p.Value.Seed));
         }
         else if (formatCode == KnockoutFormatCodes.NhlBestOf7)
         {
-            var standings = await FetchJsonAsync($"{StandingsBase}/{sport}/{leagueCode}/standings?season={season.Year}&level=3", ct);
+            var standings = await FetchJsonAsync($"{StandingsBase}/{sport}/{leagueCode}/standings?season={season.Year}&level=3", health, ct);
             if (standings != null)
                 seeds = _parser.ParseNhlPlayoffSeeds(standings)
                     .ToDictionary(p => p.Key, p => new TeamSeed(p.Value.Conference, p.Value.Division, p.Value.Seed, p.Value.IsDivisionWinner));
         }
         else if (formatCode == KnockoutFormatCodes.FmfLiguilla)
         {
-            var standings = await FetchJsonAsync($"{StandingsBase}/{sport}/{leagueCode}/standings?season={season.Year}", ct);
+            var standings = await FetchJsonAsync($"{StandingsBase}/{sport}/{leagueCode}/standings?season={season.Year}", health, ct);
             if (standings != null)
                 seeds = _parser.ParseFmfPlayoffSeeds(standings)
                     .ToDictionary(p => p.Key, p => new TeamSeed(string.Empty, null, p.Value));
@@ -229,34 +235,109 @@ public class EspnKnockoutSyncService : IEspnKnockoutSyncService
         SeasonWindow? window = null;
         if (!season.StartDate.HasValue || !season.EndDate.HasValue)
         {
-            var current = await FetchJsonAsync($"{ScoreboardBase}/{sport}/{leagueCode}/scoreboard?limit={ScoreboardLimit}", ct);
+            var current = await FetchJsonAsync($"{ScoreboardBase}/{sport}/{leagueCode}/scoreboard?limit={ScoreboardLimit}", health, ct);
             window = ParseEspnWindow(current) ?? yearWindow;
         }
 
         return (ties.Values.ToList(), seeds, window);
     }
 
-    private async Task<string?> FetchJsonAsync(string url, CancellationToken ct)
+    /// <summary>
+    /// Descarga un JSON de ESPN. Una respuesta final fallida (o un fallo de red) queda en EspnHealthLogs (SPEC-035 R3);
+    /// un 403 del primario que el secundario resuelve no cuenta como fallo. Los fallos de red se relanzan
+    /// para que SyncLeagueAsync devuelva 0 como antes.
+    /// </summary>
+    private async Task<string?> FetchJsonAsync(string url, CycleHealth health, CancellationToken ct)
     {
         var client = _httpClientFactory.CreateClient(EspnClientName);
-        using var response = await client.GetAsync(url, ct);
-
-        if ((int)response.StatusCode == ForbiddenStatusCode)
+        var sw = Stopwatch.StartNew();
+        EspnReply reply;
+        try
         {
-            using var fallback = await client.GetAsync(url.Replace(PrimaryHost, SecondaryHost), ct);
-            return await ReadBodyAsync(fallback, url, ct);
+            reply = await GetOnceAsync(client, url, ct);
+            if (reply.StatusCode == ForbiddenStatusCode)
+                reply = await GetOnceAsync(client, url.Replace(PrimaryHost, SecondaryHost), ct);
+        }
+        catch (Exception ex) when (IsNetworkFailure(ex, ct))
+        {
+            sw.Stop();
+            health.MarkFailure();
+            await RecordHealthAsync(url, 0, false, "Sin respuesta de ESPN", (int)sw.ElapsedMilliseconds);
+            throw;
         }
 
-        return await ReadBodyAsync(response, url, ct);
-    }
+        sw.Stop();
+        var latencyMs = (int)sw.ElapsedMilliseconds;
+        if (reply.Json != null)
+        {
+            health.MarkSuccess(reply.Url, reply.StatusCode, latencyMs);
+            return reply.Json;
+        }
 
-    private async Task<string?> ReadBodyAsync(HttpResponseMessage response, string url, CancellationToken ct)
-    {
-        if (response.IsSuccessStatusCode) return await response.Content.ReadAsStringAsync(ct);
-
-        _logger.LogWarning("[EspnKnockoutSync] ESPN respondió {Status} para {Url}.", (int)response.StatusCode, url);
+        _logger.LogWarning("[EspnKnockoutSync] ESPN respondió {Status} para {Url}.", reply.StatusCode, reply.Url);
+        health.MarkFailure();
+        await RecordHealthAsync(reply.Url, reply.StatusCode, false, $"HTTP {reply.StatusCode}", latencyMs);
         return null;
     }
+
+    private static async Task<EspnReply> GetOnceAsync(HttpClient client, string url, CancellationToken ct)
+    {
+        using var response = await client.GetAsync(url, ct);
+        var code = (int)response.StatusCode;
+        return response.IsSuccessStatusCode
+            ? new EspnReply(url, await response.Content.ReadAsStringAsync(ct), code)
+            : new EspnReply(url, null, code);
+    }
+
+    /// <summary>Fallo de red o tiempo agotado (no una cancelación del llamador).</summary>
+    private static bool IsNetworkFailure(Exception ex, CancellationToken ct) =>
+        ex is HttpRequestException || (ex is TaskCanceledException && !ct.IsCancellationRequested);
+
+    /// <summary>
+    /// Registra una consulta en EspnHealthLogs. Un fallo al guardarla no interrumpe la sincronización.
+    /// </summary>
+    private async Task RecordHealthAsync(string endpoint, int httpCode, bool isSuccess, string? errorMessage, int latencyMs)
+    {
+        try
+        {
+            await _unitOfWork.EspnHealthLogs.InsertAsync(new EspnHealthLog
+            {
+                EndpointTested = endpoint.Length > 250 ? endpoint[..250] : endpoint,
+                HttpStatusCode = httpCode,
+                IsSuccess      = isSuccess,
+                ErrorMessage   = errorMessage,
+                LatencyMs      = latencyMs,
+                CheckedAt      = DateTime.UtcNow,
+                Active         = true
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "[EspnKnockoutSync] No se pudo registrar el estado de ESPN para {Endpoint}.", endpoint);
+        }
+    }
+
+    /// <summary>Estado de las consultas de un ciclo de SyncLeagueAsync (SPEC-035 R3).</summary>
+    private sealed class CycleHealth
+    {
+        public bool HadFailure { get; private set; }
+        public string? FirstSuccessUrl { get; private set; }
+        public int FirstSuccessStatusCode { get; private set; }
+        public int FirstSuccessLatencyMs { get; private set; }
+
+        public void MarkFailure() => HadFailure = true;
+
+        public void MarkSuccess(string url, int statusCode, int latencyMs)
+        {
+            if (FirstSuccessUrl != null) return;
+            FirstSuccessUrl = url;
+            FirstSuccessStatusCode = statusCode;
+            FirstSuccessLatencyMs = latencyMs;
+        }
+    }
+
+    /// <summary>Respuesta de una consulta: Json es null si ESPN no respondió 2xx.</summary>
+    private sealed record EspnReply(string Url, string? Json, int StatusCode);
 
     private static (string Sport, string LeagueCode) ResolveEspnPath(League league)
     {

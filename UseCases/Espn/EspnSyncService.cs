@@ -1,4 +1,5 @@
-﻿using Common;
+﻿using System.Globalization;
+using Common;
 using Domain.Entities;
 using Interface.Persistence;
 using Interface.UseCases;
@@ -15,25 +16,29 @@ public class EspnSyncService : IEspnSyncService
     private const string PrimaryBase   = "https://site.web.api.espn.com/apis/site/v2/sports";
     private const string SecondaryBase = "https://sports.core.api.espn.com/v2/sports";
     private const int EspnEventLimit   = 1000; // ESPN no pagina el scoreboard: tope duro por respuesta
+    private const string EasternTimeZoneId = "America/New_York"; // ESPN agrupa los scoreboards por día del Este de EE. UU.
 
     private readonly IHttpClientFactory   _httpClientFactory;
     private readonly IUnitOfWork          _unitOfWork;
     private readonly EspnScoreboardParser _parser;
     private readonly IAppLogger<EspnSyncService> _logger;
     private readonly BroadcastRuleEngine  _broadcastRules;
+    private readonly TimeProvider         _timeProvider;
 
     public EspnSyncService(
         IHttpClientFactory httpClientFactory,
         IUnitOfWork unitOfWork,
         EspnScoreboardParser parser,
         IAppLogger<EspnSyncService> logger,
-        BroadcastRuleEngine broadcastRules)
+        BroadcastRuleEngine broadcastRules,
+        TimeProvider? timeProvider = null)
     {
         _httpClientFactory = httpClientFactory;
         _unitOfWork        = unitOfWork;
         _parser            = parser;
         _logger            = logger;
         _broadcastRules    = broadcastRules;
+        _timeProvider      = timeProvider ?? TimeProvider.System;
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -137,28 +142,102 @@ public class EspnSyncService : IEspnSyncService
 
     public async Task<SyncResult> SyncWeekAsync(int weekId, CancellationToken ct = default)
     {
+        var (week, league, error) = await LoadSyncableWeekAsync(weekId);
+        if (error != null) return error;
+
+        return await SyncWeekGamesAsync(week!, league!, ct);
+    }
+
+    /// <summary>
+    /// SPEC-035 (R5): en la ventana en vivo solo se piden los días (Este de EE. UU.) con partidos en juego o por
+    /// empezar, y solo se actualizan partidos que ya pertenecen a la jornada. El fútbol americano y las jornadas
+    /// sin ningún día calculado delegan en <see cref="SyncWeekAsync"/>.
+    /// </summary>
+    public async Task<SyncResult> SyncWeekLiveAsync(int weekId, CancellationToken ct = default)
+    {
+        var (week, league, error) = await LoadSyncableWeekAsync(weekId);
+        if (error != null) return error;
+
+        var (sport, leagueCode) = ResolveEspnPath(league!);
+        if (sport == "football")
+            return await SyncWeekGamesAsync(week!, league!, ct);
+
+        var matches = (await _unitOfWork.Matches.GetByWeekIdAsync(week!.Id)).ToList();
+        var nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
+        var easternZone = TimeZoneInfo.FindSystemTimeZoneById(EasternTimeZoneId);
+
+        var days = matches
+            .Where(m => IsLiveCandidate(m, nowUtc))
+            .Select(m => TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(m.DateUtc, DateTimeKind.Utc), easternZone).Date)
+            .Distinct()
+            .OrderBy(d => d)
+            .Select(d => d.ToString("yyyyMMdd", CultureInfo.InvariantCulture))
+            .ToList();
+
+        if (days.Count == 0)
+            return await SyncWeekGamesAsync(week!, league!, ct);
+
+        var games = new List<ParsedGame>();
+        foreach (var day in days)
+        {
+            var url = $"{PrimaryBase}/{sport}/{leagueCode}/scoreboard?dates={day}&limit={EspnEventLimit}";
+            var (json, endpointUsed, httpCode, latencyMs) = await FetchWithFallbackAsync(url, ct);
+            if (json == null)
+            {
+                await TryLogFailureAsync(url, httpCode, latencyMs);
+                continue;
+            }
+
+            await LogHealthAsync(endpointUsed, httpCode, true, null, latencyMs);
+            games.AddRange(_parser.ParseScoreboard(json));
+        }
+
+        // SPEC-033 (R-7): la liguilla de Liga MX no entra a ninguna jornada regular.
+        games = ExcludeLigaMxKnockout(games, league!, week!);
+
+        // Solo los partidos que ya pertenecen a la jornada; un mismo juego llegado por dos días se procesa una vez.
+        var knownIds = matches.Select(m => m.EspnGameId).ToHashSet();
+        var knownGames = games
+            .Where(g => knownIds.Contains(g.EspnGameId))
+            .GroupBy(g => g.EspnGameId)
+            .Select(g => g.First())
+            .ToList();
+
+        if (knownGames.Count == 0)
+            return new SyncResult(false, 0, 0, 0, "ERROR", "No se encontraron partidos en vivo para esta jornada en ESPN.");
+
+        var (upserted, teams) = await UpsertGamesAsync(knownGames, week!, league!);
+        return new SyncResult(true, 1, upserted, teams, "L1_CALENDAR", null);
+    }
+
+    /// <summary>Validaciones comunes de SyncWeekAsync y SyncWeekLiveAsync: jornada, temporada, liga y proveedor ESPN.</summary>
+    private async Task<(Week? Week, League? League, SyncResult? Error)> LoadSyncableWeekAsync(int weekId)
+    {
         var week = await _unitOfWork.Weeks.GetAsync(weekId);
         if (week == null)
-            return new SyncResult(false, 0, 0, 0, "ERROR", "Jornada no encontrada.");
+            return (null, null, new SyncResult(false, 0, 0, 0, "ERROR", "Jornada no encontrada."));
 
         var season = await _unitOfWork.Seasons.GetAsync(week.SeasonId);
         var league = season != null ? await _unitOfWork.Leagues.GetAsync(season.LeagueId) : null;
         if (season == null || league == null)
-            return new SyncResult(false, 0, 0, 0, "ERROR", "Temporada o liga no encontrada.");
+            return (null, null, new SyncResult(false, 0, 0, 0, "ERROR", "Temporada o liga no encontrada."));
 
         // SPEC-028: una liga de otro proveedor no se sincroniza con ESPN.
         if (!IsEspnLeague(league))
         {
             _logger.LogWarning("[ESPN] Jornada {0} omitida: la liga no usa ESPN como proveedor.", week.WeekNumber);
-            return ProviderNotEspn();
+            return (null, null, ProviderNotEspn());
         }
 
+        return (week, league, null);
+    }
+
+    /// <summary>Consulta la semana completa (mes o semana de ESPN) y actualiza sus partidos.</summary>
+    private async Task<SyncResult> SyncWeekGamesAsync(Week week, League league, CancellationToken ct)
+    {
         var (sport, leagueCode) = ResolveEspnPath(league);
         var games = await FetchGamesForWeekAsync(week, sport, leagueCode, ct);
-
-        // SPEC-033 (R-7): la liguilla de Liga MX no entra a ninguna jornada regular.
-        if (BroadcastChannelCatalog.IsLigaMx(league) && week.WeekNumber <= league.WeeksCount)
-            games = games.Where(g => !IsKnockoutPhase(g.SeasonSlug)).ToList();
+        games = ExcludeLigaMxKnockout(games, league, week);
 
         if (games.Count == 0)
         {
@@ -167,6 +246,25 @@ public class EspnSyncService : IEspnSyncService
 
         var (matches, teams) = await UpsertGamesAsync(games, week, league);
         return new SyncResult(true, 1, matches, teams, "L1_CALENDAR", null);
+    }
+
+    /// <summary>SPEC-033 (R-7): la liguilla de Liga MX no entra a ninguna jornada regular.</summary>
+    private static List<ParsedGame> ExcludeLigaMxKnockout(List<ParsedGame> games, League league, Week week) =>
+        BroadcastChannelCatalog.IsLigaMx(league) && week.WeekNumber <= league.WeeksCount
+            ? games.Where(g => !IsKnockoutPhase(g.SeasonSlug)).ToList()
+            : games;
+
+    /// <summary>
+    /// SPEC-035 (R5): un partido en "in" siempre cuenta; los demás, salvo "post" y "postponed", cuentan desde
+    /// 20 minutos antes de su hora hasta 3 horas y media después (límites incluidos).
+    /// </summary>
+    private static bool IsLiveCandidate(Match match, DateTime nowUtc)
+    {
+        if (match.StatusState == "in") return true;
+        if (match.StatusState is "post" or "postponed") return false;
+
+        var kickoff = DateTime.SpecifyKind(match.DateUtc, DateTimeKind.Utc);
+        return nowUtc >= kickoff.AddMinutes(-20) && nowUtc <= kickoff.AddHours(3.5);
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -229,7 +327,11 @@ public class EspnSyncService : IEspnSyncService
             var url = $"{SecondaryBase}/{sport}/leagues/{leagueCode}/seasons/{season.Year}/types/{season.SeasonType}/weeks?limit=50";
 
             var (json, _, httpCode, latencyMs) = await FetchWithFallbackAsync(url, ct);
-            if (json == null) return (new List<ParsedWeek>(), $"HTTP {httpCode}");
+            if (json == null)
+            {
+                await TryLogFailureAsync(url, httpCode, latencyMs);
+                return (new List<ParsedWeek>(), $"HTTP {httpCode}");
+            }
 
             await LogHealthAsync(url, httpCode, true, null, latencyMs);
             var weeks = _parser.ParseCalendar(json);
@@ -239,8 +341,15 @@ public class EspnSyncService : IEspnSyncService
                 // ESPN devuelve solo $ref por semana: se resuelve cada una para obtener sus fechas reales.
                 foreach (var weekRef in _parser.ExtractCalendarRefs(json))
                 {
-                    var (weekJson, _, _, _) = await FetchWithFallbackAsync(weekRef.Replace("http://", "https://"), ct);
-                    var week = weekJson == null ? null : _parser.ParseCalendarWeek(weekJson);
+                    var weekUrl = weekRef.Replace("http://", "https://");
+                    var (weekJson, _, weekHttp, weekLatency) = await FetchWithFallbackAsync(weekUrl, ct);
+                    if (weekJson == null)
+                    {
+                        await TryLogFailureAsync(weekUrl, weekHttp, weekLatency);
+                        continue;
+                    }
+
+                    var week = _parser.ParseCalendarWeek(weekJson);
                     if (week == null) continue;
                     week.Label = $"Jornada {week.WeekNumber}";
                     weeks.Add(week);
@@ -248,6 +357,10 @@ public class EspnSyncService : IEspnSyncService
             }
 
             return (weeks, null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -284,7 +397,11 @@ public class EspnSyncService : IEspnSyncService
                 var url = $"{PrimaryBase}/{sport}/{leagueCode}/scoreboard?dates={year}&limit=1000";
                 var (json, _, httpCode, latencyMs) = await FetchWithFallbackAsync(url, ct);
                 lastHttp = httpCode;
-                if (json == null) continue;
+                if (json == null)
+                {
+                    await TryLogFailureAsync(url, httpCode, latencyMs);
+                    continue;
+                }
 
                 await LogHealthAsync(url, httpCode, true, "Fallback L2 scoreboard date-range", latencyMs);
                 var yearGames = _parser.ParseScoreboard(json);
@@ -299,7 +416,11 @@ public class EspnSyncService : IEspnSyncService
                     {
                         var monthUrl = $"{PrimaryBase}/{sport}/{leagueCode}/scoreboard?dates={year}{month:00}&limit=1000";
                         var (monthJson, _, monthHttp, monthLatency) = await FetchWithFallbackAsync(monthUrl, ct);
-                        if (monthJson == null) continue;
+                        if (monthJson == null)
+                        {
+                            await TryLogFailureAsync(monthUrl, monthHttp, monthLatency);
+                            continue;
+                        }
 
                         await LogHealthAsync(monthUrl, monthHttp, true, "Fallback L2 scoreboard por mes (año truncado)", monthLatency);
                         monthly.AddRange(_parser.ParseScoreboard(monthJson));
@@ -368,6 +489,10 @@ public class EspnSyncService : IEspnSyncService
                 .ToList();
 
             return (weeks, null, irregular);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -451,8 +576,13 @@ public class EspnSyncService : IEspnSyncService
 
         try
         {
-            var (json, _, _, _) = await FetchWithFallbackAsync($"{PrimaryBase}/{sport}/{leagueCode}/scoreboard", ct);
-            if (json == null) return null;
+            var windowUrl = $"{PrimaryBase}/{sport}/{leagueCode}/scoreboard";
+            var (json, _, windowHttp, windowLatency) = await FetchWithFallbackAsync(windowUrl, ct);
+            if (json == null)
+            {
+                await TryLogFailureAsync(windowUrl, windowHttp, windowLatency);
+                return null;
+            }
 
             using var doc = System.Text.Json.JsonDocument.Parse(json);
             if (!doc.RootElement.TryGetProperty("leagues", out var leagues) || leagues.GetArrayLength() == 0) return null;
@@ -473,6 +603,10 @@ public class EspnSyncService : IEspnSyncService
             await _unitOfWork.Seasons.UpdateAsync(season);
 
             return (start.Date, end.Date);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -517,7 +651,7 @@ public class EspnSyncService : IEspnSyncService
                 await LogHealthAsync(endpointUsed, httpCode, true, null, latencyMs);
                 return _parser.ParseScoreboard(json);
             }
-            await LogHealthAsync(url, httpCode, false, $"Sin datos para semana {week.WeekNumber}");
+            await TryLogFailureAsync(url, httpCode, latencyMs);
             return new List<ParsedGame>();
         }
 
@@ -529,12 +663,16 @@ public class EspnSyncService : IEspnSyncService
         var allGames = new List<ParsedGame>();
         foreach (var m in months)
         {
-            var url = $"{PrimaryBase}/{sport}/{leagueCode}/scoreboard?dates={m}&limit=100";
+            var url = $"{PrimaryBase}/{sport}/{leagueCode}/scoreboard?dates={m}&limit={EspnEventLimit}";
             var (json, endpointUsed, httpCode, latencyMs) = await FetchWithFallbackAsync(url, ct);
             if (json != null)
             {
                 await LogHealthAsync(endpointUsed, httpCode, true, null, latencyMs);
                 allGames.AddRange(_parser.ParseScoreboard(json));
+            }
+            else
+            {
+                await TryLogFailureAsync(url, httpCode, latencyMs);
             }
         }
 
@@ -842,11 +980,34 @@ public class EspnSyncService : IEspnSyncService
 
             return (null, primaryUrl, (int)response.StatusCode, (int)sw.ElapsedMilliseconds);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Cancelación del llamador: no es un fallo de ESPN, se propaga tal cual.
+            sw.Stop();
+            throw;
+        }
         catch (Exception ex)
         {
             sw.Stop();
             _logger.LogError("[ESPN] Error de red: {0}", ex.Message);
             return (null, primaryUrl, 0, (int)sw.ElapsedMilliseconds);
+        }
+    }
+
+    /// <summary>
+    /// SPEC-035 (R3): registra una respuesta fallida de ESPN (código 0 = sin respuesta). Un fallo al registrarlo
+    /// no interrumpe la sincronización.
+    /// </summary>
+    private async Task TryLogFailureAsync(string endpoint, int httpCode, int latencyMs)
+    {
+        try
+        {
+            var message = httpCode == 0 ? "Sin respuesta de ESPN" : $"HTTP {httpCode}";
+            await LogHealthAsync(endpoint, httpCode, false, message, latencyMs);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("[ESPN] No se pudo registrar el fallo de ESPN: {0}", ex.Message);
         }
     }
 

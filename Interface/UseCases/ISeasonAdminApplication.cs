@@ -21,4 +21,10 @@ public interface ISeasonAdminApplication
 
     /// <summary>Deja la temporada como única vigente de su liga. Solo ADMIN del sistema.</summary>
     Task<Response<SeasonSummaryDto>> SetCurrentAsync(int seasonId, int userId);
+
+    /// <summary>SPEC-035: true si el usuario está activo y es ADMIN del sistema.</summary>
+    Task<bool> IsGlobalAdminAsync(int userId);
+
+    /// <summary>SPEC-035: ADMIN del sistema, u OWNER/ADMIN de una quiniela de la liga de la jornada.</summary>
+    Task<bool> CanSyncWeekAsync(int weekId, int userId);
 }
